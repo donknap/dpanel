@@ -341,7 +341,12 @@ func (self SiteDomain) NginxLog(http *gin.Context) {
 		"/var/log/nginx/error.log",
 	}
 
-	progress, owner, err := ws.NewFdProgressPip(http, "", ws.MessageTypeNginxLog)
+	sdk, err := docker.NewClientWithUser(http)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	progress, owner, err := ws.NewFdProgressPip(http, sdk.Name, ws.MessageTypeNginxLog)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return

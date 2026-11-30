@@ -29,9 +29,11 @@ func NewClient(ctx *gin.Context, options ...Option) (*Client, error) {
 		}{}
 		slog.Info("ws event", "event", MessageTypeProgressClose, "fd", fd, "message", string(message.Message))
 		if err := json.Unmarshal(message.Message, &closeMessage); err == nil {
+			collect.progressMu.Lock()
+			defer collect.progressMu.Unlock()
 			collect.progressPip.Range(func(_, value any) bool {
-				if v, ok := value.(*ProgressPip); ok && v.namespace.messageType == closeMessage.Data {
-					v.CloseFd(fd)
+				if v, ok := value.(*ProgressPip); ok && v.namespace.MessageType == closeMessage.Data {
+					v.closeFd(fd, "client requested progress:close")
 				}
 				return true
 			})

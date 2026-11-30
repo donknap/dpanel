@@ -284,10 +284,9 @@ func (self Container) Update(http *gin.Context) {
 		}
 		if restartPolicy.Name == container.RestartPolicyOnFailure {
 			restartPolicy.MaximumRetryCount = 5
-		}
-		if params.Restart.MaxAttempt > 0 {
-			restartPolicy.Name = container.RestartPolicyOnFailure
-			restartPolicy.MaximumRetryCount = params.Restart.MaxAttempt
+			if params.Restart.MaxAttempt > 0 {
+				restartPolicy.MaximumRetryCount = params.Restart.MaxAttempt
+			}
 		}
 		_, err := docker.Sdk.Client.ContainerUpdate(docker.Sdk.Ctx, params.Md5, container.UpdateConfig{
 			RestartPolicy: restartPolicy,

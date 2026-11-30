@@ -31,7 +31,6 @@ import (
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/agent/factor"
 	"github.com/donknap/dpanel/common/service/docker"
-	"github.com/donknap/dpanel/common/service/docker/stats"
 	serviceexec "github.com/donknap/dpanel/common/service/exec"
 	containerexec "github.com/donknap/dpanel/common/service/exec/container"
 	"github.com/donknap/dpanel/common/service/exec/local"
@@ -691,8 +690,7 @@ func (self Home) Usage(http *gin.Context) {
 			return
 		}
 		defer progress.Close()
-		// 20 分种后强制终止
-		ctx, cancel := context.WithTimeout(sdk.Ctx, time.Minute*20)
+		ctx, cancel := context.WithCancel(sdk.Ctx)
 		defer cancel()
 		stopCancel := context.AfterFunc(progress.Context(), cancel)
 		defer stopCancel()
@@ -721,7 +719,7 @@ func (self Home) Usage(http *gin.Context) {
 			}()
 		}
 
-		dockerSucceeded := false
+		var dockerErr, hostErr error
 		completedTotal := 1
 		if hostResult != nil {
 			completedTotal++
@@ -730,23 +728,26 @@ func (self Home) Usage(http *gin.Context) {
 			select {
 			case collected := <-dockerResult:
 				if collected.err != nil {
+					dockerErr = fmt.Errorf("collect Docker disk usage: %w", collected.err)
 					slog.Warn("collect Docker disk usage", "dockerEnvName", sdk.Name, "error", collected.err)
 					continue
 				}
 				result.Docker = collected.usage
-				dockerSucceeded = true
 			case collected := <-hostResult:
 				if collected.err != nil {
+					hostErr = fmt.Errorf("collect system disk usage: %w", collected.err)
 					slog.Warn("collect system disk usage", "dockerEnvName", sdk.Name, "error", collected.err)
 					continue
 				}
 				result.System = &collected.usage
 			case <-ctx.Done():
+				progress.CloseWithError(errors.Join(dockerErr, hostErr, context.Cause(ctx)))
 				slog.Warn("collect disk usage", "dockerEnvName", sdk.Name, "error", ctx.Err())
 				return
 			}
 		}
-		if !dockerSucceeded {
+		if dockerErr != nil {
+			progress.CloseWithError(fmt.Errorf("disk usage collection failed: %w", errors.Join(dockerErr, hostErr)))
 			return
 		}
 		result.UpdatedAt = time.Now()
@@ -758,8 +759,18 @@ func (self Home) Usage(http *gin.Context) {
 			},
 		})
 
-		time.Sleep(time.Second * 3)
+		select {
+		case <-ctx.Done():
+			progress.CloseWithError(errors.Join(hostErr, context.Cause(ctx)))
+			return
+		case <-time.After(3 * time.Second):
+		}
 		progress.BroadcastMessage(&result)
+		if hostErr != nil {
+			progress.CloseWithError(fmt.Errorf("disk usage collection partially completed: %w", hostErr))
+			return
+		}
+		progress.CloseWithError(errors.New("disk usage collection completed"))
 	}()
 
 	diskUsage := accessor.DiskUsage{}
@@ -775,11 +786,6 @@ func (self Home) Usage(http *gin.Context) {
 }
 
 func (self Home) GetStatList(http *gin.Context) {
-	type runtimeStat struct {
-		DockerEnvName string                `json:"dockerEnvName"`
-		Docker        []*stats.Usage        `json:"docker"`
-		System        *statLogic.SystemStat `json:"system,omitempty"`
-	}
 	type ParamsValidate struct {
 		Follow bool `json:"follow"`
 	}
@@ -794,53 +800,48 @@ func (self Home) GetStatList(http *gin.Context) {
 	}
 
 	var progress *ws.ProgressPip
-	var progressDone <-chan struct{}
 	if params.Follow {
-		var owner bool
-		progress, owner, err = ws.NewFdProgressPip(http, sdk.Name, ws.MessageTypeContainerAllStat)
+		// 非自身管道按照只返回一次数据来处理
+		progress, params.Follow, err = ws.NewFdProgressPip(http, sdk.Name, ws.MessageTypeContainerAllStat)
 		if err != nil {
 			self.JsonResponseWithError(http, err, 500)
 			return
 		}
-		if !owner {
-			self.JsonResponseWithoutError(http, runtimeStat{
-				DockerEnvName: sdk.Name,
-				Docker:        make([]*stats.Usage, 0),
-			})
+	}
+	if !params.Follow {
+		readerCtx, cancel := context.WithCancel(sdk.Ctx)
+		stopRequestCancel := context.AfterFunc(http.Request.Context(), cancel)
+		dockerData, err := (statLogic.Stat{}).ReadDockerStat(readerCtx, sdk)
+		if err != nil {
+			stopRequestCancel()
+			cancel()
+			self.JsonResponseWithError(http, err, 500)
 			return
 		}
-		defer progress.Close()
-		closeTimer := time.AfterFunc(time.Hour, progress.Close)
-		defer closeTimer.Stop()
-		progressDone = progress.Done()
-	}
-
-	// Docker 与系统统计独立采样，发送时使用各自最近一帧。
-	readerCtx, cancel := context.WithCancel(sdk.Ctx)
-	defer cancel()
-	stopRequestCancel := context.AfterFunc(http.Request.Context(), cancel)
-	defer stopRequestCancel()
-	if progress != nil {
-		stopProgressCancel := context.AfterFunc(progress.Context(), cancel)
-		defer stopProgressCancel()
-	}
-	dockerData, err := (statLogic.Stat{}).ReadDockerStat(readerCtx, sdk)
-	if err != nil {
-		if readerCtx.Err() != nil {
-			self.JsonResponseWithoutError(http, runtimeStat{
-				DockerEnvName: sdk.Name,
-				Docker:        make([]*stats.Usage, 0),
-			})
-			return
-		}
+		frame := <-dockerData
+		stopRequestCancel()
+		err = readerCtx.Err()
 		cancel()
-		if progress != nil {
-			progress.Close()
+		if err != nil {
+			self.JsonResponseWithError(http, err, 500)
+			return
 		}
-		self.JsonResponseWithError(http, err, 500)
+		if frame == nil {
+			frame = statLogic.DockerStatFrame{}
+		}
+		self.JsonResponseWithoutError(http, gin.H{"dockerEnvName": sdk.Name, "docker": frame})
 		return
 	}
 
+	readerCtx := progress.Context()
+	stopSDKCancel := context.AfterFunc(sdk.Ctx, progress.Close)
+	dockerData, err := (statLogic.Stat{}).ReadDockerStat(readerCtx, sdk)
+	if err != nil {
+		stopSDKCancel()
+		progress.Close()
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
 	errChan := make(chan error, 1)
 	var systemData chan statLogic.SystemStatFrame
 	if sdk.DockerEnv.EnableSystemStat {
@@ -852,91 +853,91 @@ func (self Home) GetStatList(http *gin.Context) {
 		}(systemData)
 	}
 
-	// 固定间隔组装快照；普通请求返回一次，WebSocket 持续广播。
 	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
 	var latestDocker statLogic.DockerStatFrame
 	var latestSystem *statLogic.SystemStatFrame
-	for {
-		select {
-		case err := <-errChan:
-			if readerCtx.Err() != nil {
-				self.JsonResponseWithoutError(http, runtimeStat{
-					DockerEnvName: sdk.Name,
-					Docker:        make([]*stats.Usage, 0),
-				})
-				return
-			}
-			cancel()
-			if progress != nil {
-				progress.Close()
-			}
-			self.JsonResponseWithError(http, err, 500)
-			return
-		case <-http.Request.Context().Done():
-			return
-		case <-sdk.Ctx.Done():
-			return
-		case <-progressDone:
-			slog.Debug("home get stat list progress done")
-			self.JsonResponseWithoutError(http, runtimeStat{
-				DockerEnvName: sdk.Name,
-				Docker:        make([]*stats.Usage, 0),
-			})
-			return
-		case value, ok := <-dockerData:
-			if !ok {
-				dockerData = nil
-				continue
-			}
-			latestDocker = value
-		case value, ok := <-systemData:
-			if !ok {
-				systemData = nil
-				latestSystem = nil
-				continue
-			}
-			latestSystem = &value
-		case <-ticker.C:
-			result := runtimeStat{
-				DockerEnvName: sdk.Name,
-				Docker:        make([]*stats.Usage, 0, len(latestDocker)),
-			}
-			var systemContainers map[string]statLogic.SystemContainerStat
-			if latestSystem != nil {
-				system := latestSystem.System
-				result.System = &system
-				systemContainers = latestSystem.Containers
-			}
-			// 系统采样仅修正 Sysbox 容器中明确可用的指标，其余字段保留 Docker 原值。
-			for _, item := range latestDocker {
-				if item == nil {
+	readStat := func() (gin.H, error) {
+		for {
+			select {
+			case err := <-errChan:
+				return nil, err
+			case <-readerCtx.Done():
+				return nil, readerCtx.Err()
+			case value, ok := <-dockerData:
+				if !ok {
+					dockerData = nil
 					continue
 				}
-				usage := *item
-				if systemUsage, exists := systemContainers[item.Container]; exists && systemUsage.Usage != nil {
-					if systemUsage.HasCPU {
-						usage.Cpu = systemUsage.Usage.Cpu
-						usage.CPUThrottled = systemUsage.Usage.CPUThrottled
-					}
-					if systemUsage.HasMemory {
-						usage.Memory = systemUsage.Usage.Memory
-					}
-					if systemUsage.HasBlockIO {
-						usage.BlockIO = systemUsage.Usage.BlockIO
-						usage.BlockTotal = systemUsage.Usage.BlockTotal
-						usage.BlockIOWaiting = systemUsage.Usage.BlockIOWaiting
-					}
+				latestDocker = value
+			case value, ok := <-systemData:
+				if !ok {
+					systemData = nil
+					latestSystem = nil
+					continue
 				}
-				result.Docker = append(result.Docker, &usage)
+				latestSystem = &value
+			case <-ticker.C:
+				if latestDocker == nil && dockerData != nil && latestSystem == nil {
+					continue
+				}
+				frame := make(statLogic.DockerStatFrame, 0, len(latestDocker))
+				result := gin.H{"dockerEnvName": sdk.Name}
+				var containerMap map[string]statLogic.SystemContainerStat
+				if latestSystem != nil {
+					result["system"] = latestSystem.System
+					containerMap = latestSystem.Containers
+				}
+				for _, item := range latestDocker {
+					if item == nil {
+						continue
+					}
+					usage := *item
+					if correction := containerMap[item.Container]; correction.Usage != nil {
+						if correction.HasCPU {
+							usage.Cpu = correction.Usage.Cpu
+							usage.CPUThrottled = correction.Usage.CPUThrottled
+						}
+						if correction.HasMemory {
+							usage.Memory = correction.Usage.Memory
+						}
+						if correction.HasBlockIO {
+							usage.BlockIO = correction.Usage.BlockIO
+							usage.BlockTotal = correction.Usage.BlockTotal
+							usage.BlockIOWaiting = correction.Usage.BlockIOWaiting
+						}
+					}
+					frame = append(frame, &usage)
+				}
+				result["docker"] = frame
+				return result, nil
 			}
-			if !params.Follow {
-				self.JsonResponseWithoutError(http, result)
+		}
+	}
+	result, err := readStat()
+	if err != nil {
+		ticker.Stop()
+		stopSDKCancel()
+		progress.Close()
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	go func() {
+		defer ticker.Stop()
+		defer stopSDKCancel()
+		defer progress.Close()
+		progress.BroadcastMessage(result)
+		for {
+			result, err := readStat()
+			if err != nil {
+				if readerCtx.Err() == nil {
+					slog.Warn("home get stat list stream", "dockerEnvName", sdk.Name, "error", err)
+				}
 				return
 			}
 			progress.BroadcastMessage(result)
 		}
-	}
+	}()
+	self.JsonResponseWithoutError(http, result)
 }
 
 func (self Home) Reset(http *gin.Context) {

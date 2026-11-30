@@ -30,7 +30,7 @@ jobs:
             echo "is_prerelease=false" >> $GITHUB_OUTPUT
           fi
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           prerelease: ${{ steps.set_param.outputs.is_prerelease == 'true' }}
@@ -64,23 +64,23 @@ jobs:
           echo "Runs name: ${{runner.os}}"
           echo "Global Version Param is: '${{ env.VERSION_PARAM }}'"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           token: ${{ secrets.MY_GITHUB_TOKEN }}
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.25'
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           name: dpanel-context-local-builder
           driver-opts: image=moby/buildkit:master
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -136,23 +136,23 @@ jobs:
           echo "Runs name: ${{runner.os}}"
           echo "Global Version Param is: '${{ env.VERSION_PARAM }}'"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           token: ${{ secrets.MY_GITHUB_TOKEN }}
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.25'
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           name: dpanel-context-local-builder
           driver-opts: image=moby/buildkit:master
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -206,23 +206,23 @@ jobs:
       VERSION_PARAM: ${{ needs.prepare.outputs.version_param }}
       APP_RELEASE: ${{ needs.prepare.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           token: ${{ secrets.MY_GITHUB_TOKEN }}
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.25'
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           name: dpanel-context-local-builder
           driver-opts: image=moby/buildkit:master
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -262,12 +262,12 @@ jobs:
           echo "Tag name from github.ref: ${{  github.ref }}"
           echo "Runs name: ${{runner.os}}"
           echo "Global Version Param is: '${{ env.VERSION_PARAM }}'"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           token: ${{ secrets.MY_GITHUB_TOKEN }}
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.25'
       - name: Install dependencies
@@ -307,7 +307,7 @@ jobs:
       VERSION_PARAM: ${{ needs.prepare.outputs.version_param }}
       APP_RELEASE: ${{ needs.prepare.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           token: ${{ secrets.MY_GITHUB_TOKEN }}
       - name: Download Darwin Binaries
@@ -320,14 +320,14 @@ jobs:
             --dir runtime \
             --clobber
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
         with:
           name: dpanel-context-local-builder
           driver-opts: image=moby/buildkit:master
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -355,12 +355,12 @@ jobs:
           echo "Tag name from github.ref: ${{  github.ref }}"
           echo "Runs name: ${{runner.os}}"
           echo "Global Version Param is: '${{ env.VERSION_PARAM }}'"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           submodules: recursive
           token: ${{ secrets.MY_GITHUB_TOKEN }}
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.25'
       - name: Install dependencies
@@ -380,7 +380,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout dpanel-gui
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: donknap/dpanel-gui
           token: ${{ secrets.MY_GITHUB_TOKEN }}
@@ -397,7 +397,7 @@ jobs:
           git push origin "$TAG" --force
 
       - name: Checkout dpanel-fnnas
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: donknap/dpanel-fnnas
           token: ${{ secrets.MY_GITHUB_TOKEN }}
@@ -414,7 +414,7 @@ jobs:
           git push origin "$TAG" --force
 
       - name: Push tag to dpanel-pro
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: donknap/dpanel-pro
           token: ${{ secrets.MY_GITHUB_TOKEN }}
@@ -432,7 +432,7 @@ jobs:
           git push origin "$TAG" --force
 
       - name: Checkout synology
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: DPanel-dev/synology
           token: ${{ secrets.MY_GITHUB_TOKEN }}
@@ -452,7 +452,7 @@ jobs:
       VERSION_PARAM: ${{ needs.prepare.outputs.version_param }}
       APP_RELEASE: ${{ needs.prepare.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Sync images to AliYun
         env:
           ALIYUN_USERNAME: ${{ secrets.ALIYUN_USERNAME }}

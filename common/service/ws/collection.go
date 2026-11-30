@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -37,6 +38,14 @@ type Collection struct {
 	ctx         context.Context
 }
 
+func (self *Collection) GetProgressPip(namespace ProgressNamespace) *ProgressPip {
+	value, ok := self.progressPip.Load(namespace)
+	if !ok {
+		return nil
+	}
+	return value.(*ProgressPip)
+}
+
 func (self *Collection) Join(c *Client) {
 	self.clients.Store(c.Fd, c)
 }
@@ -46,12 +55,14 @@ func (self *Collection) Leave(c *Client) {
 		return
 	}
 
+	self.progressMu.Lock()
 	self.progressPip.Range(func(key, value any) bool {
 		if v, ok := value.(*ProgressPip); ok && !v.IsKeepAlive {
-			v.CloseFd(c.Fd)
+			v.closeFd(c.Fd, "websocket disconnected")
 		}
 		return true
 	})
+	self.progressMu.Unlock()
 
 	// ws 断开之后检测当前用户是否全部断开连接，则把缓存中的用户数据清除掉（主动退出）
 	time.AfterFunc(10*time.Second, func() {
@@ -77,13 +88,15 @@ func (self *Collection) Leave(c *Client) {
 
 	// 所有客户端都退出时，销毁非保活的进度通道
 	if self.Total() == 0 {
+		self.progressMu.Lock()
 		self.progressPip.Range(func(key, value any) bool {
 			if p, success := value.(*ProgressPip); success && !p.IsKeepAlive {
-				p.Close()
+				p.close(errors.New("all websocket clients disconnected"))
 				self.progressPip.CompareAndDelete(key, p)
 			}
 			return true
 		})
+		self.progressMu.Unlock()
 		//docker.Sdk.CtxCancelFunc()
 		//docker.Sdk.Client.Close()
 		//ctx, cancelFunc := context.WithCancel(context.Background())
