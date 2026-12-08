@@ -2,7 +2,6 @@ package controller
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -175,7 +174,11 @@ func (self Store) GetList(http *gin.Context) {
 			}
 			if appList, err := source.GetList(); err == nil {
 				item.Setting.Apps = appList
-				_ = dao.Store.Save(item)
+				item.Setting.Total = len(appList)
+				if err := dao.Store.Save(item); err != nil {
+					self.JsonResponseWithError(http, err, 500)
+					return
+				}
 			}
 		}
 	}
@@ -454,7 +457,13 @@ func (self Store) Deploy(http *gin.Context) {
 		return
 	}
 	composeRow.Setting.Environment = detail.Detail.Setting.Environment
-	composeRow.Setting.Store = fmt.Sprintf("%s:%s@%s@%s", storeRow.Setting.Type, storeRow.Title, storeRow.Setting.Url, params.AppName)
+	composeRow.Setting.Store = &accessor.ComposeStoreOption{
+		Type:       storeRow.Setting.Type,
+		Name:       storeRow.Name,
+		Url:        storeRow.Setting.Url,
+		AppName:    params.AppName,
+		AppVersion: params.Version,
+	}
 	fileInfo, err := os.Stat(composeFile)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return

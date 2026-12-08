@@ -186,7 +186,9 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 
 	// 这里需要单独适配一下 php 环境的相关扩展安装
 	// 目前只有 php 需要这样处理，暂时先直接进行判断
-	if strings.HasPrefix(composeRow.Setting.Store, define.StoreTypeOnePanel) && strings.HasSuffix(composeRow.Setting.Store, "@php") {
+	if composeRow.Setting.Store != nil &&
+		(composeRow.Setting.Store.Type == define.StoreTypeOnePanel || composeRow.Setting.Store.Type == define.StoreTypeOnePanelLocal) &&
+		composeRow.Setting.Store.AppName == "php" {
 		_ = dockerSdk.NetworkConnect(dockerSdk.Ctx, types.NetworkItem{
 			Name: define.DPanelProxyNetworkName,
 		}, runCompose.ContainerList[0].Container.Names[0])

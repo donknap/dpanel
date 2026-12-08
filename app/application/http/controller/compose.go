@@ -337,6 +337,7 @@ func (self Compose) Create(http *gin.Context) {
 func (self Compose) GetList(http *gin.Context) {
 	type ParamsValidate struct {
 		Name string `json:"name"`
+		Type string `json:"type" binding:"omitempty,oneof=compose plugin"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
@@ -354,7 +355,6 @@ func (self Compose) GetList(http *gin.Context) {
 		return
 	}
 
-	composeList := make([]*entity.Compose, 0)
 	query := dao.Compose.Order(dao.Compose.Name.Asc())
 	keyword := ""
 	if params.Name != "" {
@@ -368,7 +368,11 @@ func (self Compose) GetList(http *gin.Context) {
 	query = query.Where(gen.Cond(
 		datatypes.JSONQuery("setting").Equals(dockerEnvName, "dockerEnvName"),
 	)...)
-	composeList, _ = query.Find()
+	composeList, err := query.Find()
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
 
 	for i, item := range composeList {
 		if !function.InArray([]string{
@@ -405,6 +409,12 @@ func (self Compose) GetList(http *gin.Context) {
 		}
 		composeList = append(composeList, outPathTask)
 	}
+	composeList = slices.DeleteFunc(composeList, func(item *entity.Compose) bool {
+		if params.Type == "plugin" {
+			return item.Setting.Store == nil || item.Setting.Store.Name != define.StoreSystemPluginName
+		}
+		return item.Setting.Store != nil && item.Setting.Store.Name == define.StoreSystemPluginName
+	})
 	for _, item := range composeList {
 		_, _, err := (logic.Compose{}).GetTasker(dockerSdk, item)
 		item.Setting.Dangling = errors.Is(err, logic.ErrMissingComposeFile)

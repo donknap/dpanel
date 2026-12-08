@@ -24,6 +24,10 @@ const (
 	EnvValueTypeSelectMultiple
 	EnvValueTypeOnePanel
 	EnvValueTypeBaoTa
+	EnvValueTypeTextarea
+	EnvValueTypeColor
+	EnvValueTypeDatetime
+	EnvValueTypePassword
 )
 
 func NewEnvItemFromString(s string) EnvItem {
@@ -57,11 +61,13 @@ func NewValueItemWithArray(s ...string) []ValueItem {
 }
 
 type EnvItem struct {
-	Label  string            `json:"label,omitempty" yaml:"label,omitempty"` // Deprecated: instead Labels["zh"]
-	Labels map[string]string `json:"labels,omitempty"`
-	Name   string            `json:"name"`
-	Value  string            `json:"value"`
-	Rule   *EnvValueRule     `json:"rule,omitempty"`
+	Label       string            `json:"label,omitempty" yaml:"label,omitempty"` // Deprecated: instead Labels["zh"]
+	Labels      map[string]string `json:"labels,omitempty"`
+	Description map[string]string `json:"description,omitempty" yaml:"description,omitempty"`
+	Name        string            `json:"name"`
+	Value       string            `json:"value"`
+	Span        *int              `json:"span,omitempty" yaml:"span,omitempty"`
+	Rule        *EnvValueRule     `json:"rule,omitempty"`
 }
 
 func (self EnvItem) String() string {
@@ -91,6 +97,14 @@ func NewEnvValueRule(field map[string]string, call func(item *EnvValueRule)) *En
 	case "text":
 		valueRule.Kind |= EnvValueTypeText
 		break
+	case "password":
+		valueRule.Kind |= EnvValueTypePassword
+	case "textarea":
+		valueRule.Kind |= EnvValueTypeTextarea
+	case "color":
+		valueRule.Kind |= EnvValueTypeColor
+	case "datetime":
+		valueRule.Kind |= EnvValueTypeDatetime
 	case "number":
 		valueRule.Kind |= EnvValueTypeNumber
 		break

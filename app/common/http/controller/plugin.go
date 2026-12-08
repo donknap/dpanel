@@ -39,7 +39,8 @@ func (self Plugin) GetList(http *gin.Context) {
 	appList := make([]accessor.StoreAppDetail, 0)
 	keyword := strings.ToLower(strings.TrimSpace(params.Keyword))
 	for _, app := range storeRow.Setting.Apps {
-		if keyword != "" && !strings.Contains(strings.ToLower(app.Name), keyword) && !strings.Contains(strings.ToLower(app.Title), keyword) {
+		appName := strings.ToLower(app.Name)
+		if keyword != "" && !strings.Contains(appName, keyword) && !strings.Contains(strings.ToLower(app.Title), keyword) {
 			match := false
 			for _, title := range app.Titles {
 				if strings.Contains(strings.ToLower(title), keyword) {

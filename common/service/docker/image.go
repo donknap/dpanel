@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,86 +50,83 @@ type imageProgressReader struct {
 
 func (self Client) ImagePull(ctx context.Context, imageName string, option ImagePullOption) (*function.Tag, error) {
 	originalImageName := function.ImageTag(imageName)
+	originalTag := originalImageName.Uri()
+	if tag, _, ok := strings.Cut(originalTag, "@"); ok {
+		originalTag = tag
+	}
 	imageNameDetail := *originalImageName
 	registryConfig := option.Registry
 	if registryConfig.Address == "" {
 		registryConfig.Address = imageNameDetail.Registry
 	}
 
-	proxyAddresses, sourceAddress := registryConfig.APIAddresses()
-	var lastErr error
-	registryOptions := make([]registrySdk.Option, 0, len(proxyAddresses)+1)
-	for _, address := range proxyAddresses {
-		registryOptions = append(registryOptions, registrySdk.WithServer(address, "", ""))
+	proxyAddressList, sourceAddress := registryConfig.APIAddresses()
+	registryOptionList := make([]registrySdk.Option, 0, len(proxyAddressList)+1)
+	for _, address := range proxyAddressList {
+		registryOptionList = append(registryOptionList, registrySdk.WithServer(address, "", ""))
 	}
-	registryOptions = append(registryOptions, registrySdk.WithRepository(imageNameDetail.BaseName, imageNameDetail.Version))
-	// 每个地址只有在完整消费 Docker 拉取进度流且未出现错误后才算成功；
-	// 代理地址先并发检测目标 Manifest，再按可用结果的返回顺序尝试拉取；
-	// 代理请求或进度流失败时继续回退，源仓库失败时返回最终错误。
-	for proxyServer := range registrySdk.New(registryOptions...).GetAvailableServers() {
-		address := proxyServer.Url
-		imageNameDetail.Registry = function.RegistryReference(address)
-		attemptStarted := time.Now()
-		phase := "request"
-		slog.Debug("image pull attempt started", "image", originalImageName.Uri(), "address", address, "source", "proxy")
-		out, err := self.Client.ImagePull(ctx, imageNameDetail.Uri(), image.PullOptions{Platform: option.Platform})
-		if err == nil {
-			phase = "stream"
-			err = (&imageProgressReader{onProgress: option.OnProgress}).read(ctx, out)
-			if err == nil {
-				originalTag := originalImageName.Uri()
-				if tag, _, ok := strings.Cut(originalTag, "@"); ok {
-					originalTag = tag
-				}
-				phase = "tag"
-				if err = self.Client.ImageTag(ctx, imageNameDetail.Uri(), originalTag); err == nil {
-					slog.Debug("image pull attempt finished", "image", originalImageName.Uri(), "address", address, "source", "proxy", "status", "success", "durationSeconds", time.Since(attemptStarted).Seconds())
-					return originalImageName, nil
-				}
-			}
-		}
-		if ctx.Err() != nil {
-			slog.Debug("image pull attempt finished", "image", originalImageName.Uri(), "address", address, "source", "proxy", "status", "canceled", "phase", phase, "durationSeconds", time.Since(attemptStarted).Seconds())
-			return originalImageName, ctx.Err()
-		}
-		lastErr = fmt.Errorf("pull image from %s during %s: %w", address, phase, err)
-		slog.Debug("image pull attempt finished", "image", originalImageName.Uri(), "address", address, "source", "proxy", "status", "failed", "phase", phase, "durationSeconds", time.Since(attemptStarted).Seconds(), "error", err)
+	registryOptionList = append(registryOptionList, registrySdk.WithRepository(imageNameDetail.BaseName, imageNameDetail.Version))
+	proxyAddressList = proxyAddressList[:0]
+	for proxyServer := range registrySdk.New(registryOptionList...).GetAvailableServers() {
+		proxyAddressList = append(proxyAddressList, proxyServer.Url)
+	}
+	if sourceAddress != "" {
+		proxyAddressList = append(proxyAddressList, sourceAddress)
 	}
 
-	if sourceAddress != "" {
-		imageNameDetail.Registry = function.RegistryReference(sourceAddress)
-		attemptStarted := time.Now()
-		phase := "request"
-		slog.Debug("image pull attempt started", "image", originalImageName.Uri(), "address", sourceAddress, "source", "registry")
-		out, err := self.Client.ImagePull(ctx, imageNameDetail.Uri(), image.PullOptions{Platform: option.Platform, RegistryAuth: registryConfig.Auth})
-		if err == nil {
-			phase = "stream"
-			err = (&imageProgressReader{onProgress: option.OnProgress}).read(ctx, out)
-			if err == nil {
-				originalTag := originalImageName.Uri()
-				if tag, _, ok := strings.Cut(originalTag, "@"); ok {
-					originalTag = tag
-				}
-				if imageNameDetail.Uri() == originalTag {
-					slog.Debug("image pull attempt finished", "image", originalImageName.Uri(), "address", sourceAddress, "source", "registry", "status", "success", "durationSeconds", time.Since(attemptStarted).Seconds())
-					return originalImageName, nil
-				}
-				phase = "tag"
-				if err = self.Client.ImageTag(ctx, imageNameDetail.Uri(), originalTag); err == nil {
-					slog.Debug("image pull attempt finished", "image", originalImageName.Uri(), "address", sourceAddress, "source", "registry", "status", "success", "durationSeconds", time.Since(attemptStarted).Seconds())
-					return originalImageName, nil
-				}
-			}
+	for index, address := range proxyAddressList {
+		imageNameDetail.Registry = function.RegistryReference(address)
+		pullOption := image.PullOptions{Platform: option.Platform}
+		if sourceAddress != "" && index == len(proxyAddressList)-1 {
+			pullOption.RegistryAuth = registryConfig.Auth
 		}
+		slog.Debug("image pull", "image", originalImageName.Uri(), "address", imageNameDetail.Registry, "environment", self.Name, "platform", option.Platform)
+		pullCtx, cancel := context.WithCancelCause(ctx)
+		timeoutErr := fmt.Errorf("no image pull response data within 1 minute: %w", context.DeadlineExceeded)
+		timer := time.AfterFunc(time.Minute, func() { cancel(timeoutErr) })
+		out, err := self.Client.ImagePull(pullCtx, imageNameDetail.Uri(), pullOption)
+		if err == nil {
+			stopClose := context.AfterFunc(pullCtx, func() { _ = out.Close() })
+			// 响应头不算拉取数据；首字节保留给后续进度解码。
+			stream := bufio.NewReader(out)
+			_, err = stream.Peek(1)
+			if !timer.Stop() {
+				cancel(timeoutErr)
+			}
+			if err == nil {
+				err = (&imageProgressReader{onProgress: option.OnProgress}).read(pullCtx, stream)
+			}
+			stopClose()
+			_ = out.Close()
+		}
+		timer.Stop()
+		if pullCtx.Err() != nil {
+			err = context.Cause(pullCtx)
+		}
+		cancel(nil)
 		if ctx.Err() != nil {
-			slog.Debug("image pull attempt finished", "image", originalImageName.Uri(), "address", sourceAddress, "source", "registry", "status", "canceled", "phase", phase, "durationSeconds", time.Since(attemptStarted).Seconds())
 			return originalImageName, ctx.Err()
 		}
-		lastErr = fmt.Errorf("pull image from %s during %s: %w", sourceAddress, phase, err)
-		slog.Debug("image pull attempt finished", "image", originalImageName.Uri(), "address", sourceAddress, "source", "registry", "status", "failed", "phase", phase, "durationSeconds", time.Since(attemptStarted).Seconds())
-	}
-	if lastErr != nil {
-		return originalImageName, lastErr
+		if err != nil {
+			if index == len(proxyAddressList)-1 {
+				return originalImageName, fmt.Errorf("pull image from %s: %w", imageNameDetail.Registry, err)
+			}
+			slog.Warn("image pull failed", "error", err)
+			continue
+		}
+		if imageNameDetail.Uri() == originalTag {
+			return originalImageName, nil
+		}
+		if err = self.Client.ImageTag(ctx, imageNameDetail.Uri(), originalTag); err == nil {
+			return originalImageName, nil
+		}
+		if ctx.Err() != nil {
+			return originalImageName, ctx.Err()
+		}
+		if index == len(proxyAddressList)-1 {
+			return originalImageName, fmt.Errorf("tag image from %s as %s: %w", imageNameDetail.Registry, originalTag, err)
+		}
+		slog.Warn("image tag failed", "error", err)
 	}
 	return originalImageName, errors.New("image pull failed: no registry address")
 }
@@ -152,11 +150,6 @@ func (self Client) ImagePush(ctx context.Context, imageName string, option Image
 	if err != nil {
 		return err
 	}
-	progressReader := imageProgressReader{onProgress: option.OnProgress}
-	return progressReader.read(ctx, reader)
-}
-
-func (self *imageProgressReader) read(ctx context.Context, reader io.ReadCloser) error {
 	if reader == nil {
 		return errors.New("docker image response stream is empty")
 	}
@@ -164,6 +157,11 @@ func (self *imageProgressReader) read(ctx context.Context, reader io.ReadCloser)
 	stopClose := context.AfterFunc(ctx, func() { _ = reader.Close() })
 	defer stopClose()
 
+	progressReader := imageProgressReader{onProgress: option.OnProgress}
+	return progressReader.read(ctx, reader)
+}
+
+func (self *imageProgressReader) read(ctx context.Context, reader io.Reader) error {
 	self.progressItems = make(map[string]*dockerTypes.PullProgress)
 	self.lastProgressTime = time.Now()
 	decoder := json.NewDecoder(reader)

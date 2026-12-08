@@ -24,14 +24,21 @@ type StoreAppDetail struct {
 	Version      map[string]StoreAppVersionItem `json:"version"`
 }
 
+type StoreAppEntryItem struct {
+	Title map[string]string `json:"title" yaml:"title"`
+	Type  string            `json:"type" yaml:"type"`
+	Url   string            `json:"url" yaml:"entry"`
+}
+
 type StoreAppVersionItem struct {
-	Name        string            `json:"name"`
-	ComposeFile string            `json:"composeFile" yaml:"composeFile"`
-	Environment []types.EnvItem   `json:"environment,omitempty"`
-	Script      map[string]string `json:"script,omitempty"`
-	Download    string            `json:"download"`
-	Ref         string            `json:"ref"` // 引用某个版本的数据
-	Default     bool              `json:"default"`
+	Name        string              `json:"name"`
+	ComposeFile string              `json:"composeFile" yaml:"composeFile"`
+	Entry       []StoreAppEntryItem `json:"entry,omitempty"`
+	Environment []types.EnvItem     `json:"environment,omitempty"`
+	Script      map[string]string   `json:"script,omitempty"`
+	Download    string              `json:"download"`
+	Ref         string              `json:"ref"` // 引用某个版本的数据
+	Default     bool                `json:"default"`
 }
 
 type StoreSettingOption struct {
