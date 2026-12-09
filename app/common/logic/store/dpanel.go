@@ -19,6 +19,7 @@ import (
 	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/storage"
 	sourcesync "github.com/donknap/dpanel/common/service/sync"
+	"github.com/donknap/dpanel/common/types/define"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"gopkg.in/yaml.v3"
 )
@@ -33,6 +34,9 @@ type dpanelManifest struct {
 		Title       map[string]string `yaml:"title"`
 		TagList     []string          `yaml:"tags"`
 		DefaultLang string            `yaml:"defaultLang"`
+		Package     struct {
+			Prebuild bool `yaml:"prebuild"`
+		} `yaml:"package"`
 		Bootstrap   string            `yaml:"bootstrap"`
 		Logo        string            `yaml:"logo"`
 		Description map[string]string `yaml:"description"`
@@ -77,14 +81,19 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 		}
 	}()
 	stagePath := filepath.Join(stageRoot, storeRow.Name)
-	repositoryURL, _, _ := strings.Cut(storeRow.Setting.Url, "#")
-	// 镜像发布标签使用仓库页面地址，而不是带 .git 的克隆地址。
-	repositoryURL = strings.TrimSuffix(repositoryURL, ".git")
 	if sourcesync.IsGit(sourceURL) {
 		err = sourcesync.ByGit(ctx, sourceURL, stagePath, stageRoot, sourcesync.GitOption{
 			MaxBytes: 100 << 20,
 		})
+	} else if sourceURL == define.StoreSystemPluginZipURL {
+		err = sourcesync.ByZip(ctx, sourceURL, stagePath, stageRoot, sourcesync.ZipOption{})
 	} else if sourcesync.IsOci(sourceURL) {
+		// 镜像来源标签指向代码仓库，不是同步用的克隆或归档地址。
+		repositoryURL, _, _ := strings.Cut(storeRow.Setting.Url, "#")
+		repositoryURL = strings.TrimSuffix(repositoryURL, ".git")
+		if storeRow.Setting.Url == define.StoreSystemPluginZipURL {
+			repositoryURL = define.StoreSystemPluginRepositoryURL
+		}
 		err = sourcesync.ByOci(ctx, sourceURL, stagePath, stageRoot, sourcesync.OciOption{
 			Platform:     v1.Platform{OS: "linux", Architecture: "amd64"},
 			DockerClient: self.dockerClient,
@@ -104,6 +113,18 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 	appList, err = candidate.GetList()
 	if err != nil {
 		return nil, err
+	}
+	if sourceURL == define.StoreSystemPluginBetaImage {
+		// beta 商店只发布源码，不提供对应的预构建运行镜像。
+		for _, app := range appList {
+			for key, version := range app.Version {
+				version.Prebuild = false
+				app.Version[key] = version
+			}
+		}
+	}
+	if sourceURL == define.StoreSystemPluginZipURL && len(appList) == 0 {
+		return nil, fmt.Errorf("plugin store ZIP contains no plugins")
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
@@ -283,6 +304,7 @@ func (self DPanel) readApp(appRoot *os.Root, appName string) (*accessor.StoreApp
 		Version: map[string]accessor.StoreAppVersionItem{
 			plugin.Version: {
 				Name:        plugin.Version,
+				Prebuild:    plugin.Package.Prebuild,
 				Environment: environment,
 				Entry:       manifest.Entry,
 				ComposeFile: path.Join(appPath, "docker-compose.yaml"),

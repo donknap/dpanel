@@ -31,6 +31,7 @@ type StoreAppEntryItem struct {
 }
 
 type StoreAppVersionItem struct {
+	Prebuild    bool                `json:"prebuild,omitempty"`
 	Name        string              `json:"name"`
 	ComposeFile string              `json:"composeFile" yaml:"composeFile"`
 	Entry       []StoreAppEntryItem `json:"entry,omitempty"`

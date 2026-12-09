@@ -9,7 +9,12 @@ const (
 	StoreTypeBaoTa         = "baota"
 )
 
-const StoreSystemPluginName = "dpanel-plugin"
+const (
+	StoreSystemPluginName          = "dpanel-plugin"
+	StoreSystemPluginBetaImage     = "dpanel/plugin:beta"
+	StoreSystemPluginRepositoryURL = "https://github.com/DPanel-dev/plugin"
+	StoreSystemPluginZipURL        = StoreSystemPluginRepositoryURL + "/releases/latest/download/store.zip"
+)
 
 const (
 	StoreTypeOnePanelNetwork = "1panel-network"

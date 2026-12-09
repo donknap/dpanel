@@ -48,33 +48,55 @@ func (self Task) GetDefaultEnv() (envFile string, envFileContent []byte, err err
 	return envFile, envFileContent, err
 }
 
-func (self Task) Deploy(removeOrphans bool, pullImage bool) (io.ReadCloser, error) {
-	cmd := []string{
-		//"--progress", "tty",
-		"up", "-d", "--build",
-	}
-	if pullImage {
-		cmd = append(cmd, "--pull", "always")
-	}
-	if removeOrphans {
-		cmd = append(cmd, "--remove-orphans")
-	}
+type DeployOption struct {
+	Up              *bool    `json:"up,omitempty"`
+	Build           *bool    `json:"build,omitempty"`
+	PullImage       bool     `json:"pullImage"`
+	RemoveOrphans   bool     `json:"removeOrphans"`
+	ServiceNameList []string `json:"deployServiceName"`
+}
 
-	if !function.IsEmptyArray(self.Project.DisabledServiceNames()) {
-		cmd = append(cmd, self.Project.ServiceNames()...)
+func (option DeployOption) BuildOnly() (bool, error) {
+	if option.Up == nil {
+		// 旧请求的 build 表示仅构建，而不是 up 命令的构建选项。
+		return option.Build != nil && *option.Build, nil
 	}
+	if !*option.Up && option.Build != nil && !*option.Build {
+		return false, errors.New("compose: up and build cannot both be false")
+	}
+	return !*option.Up, nil
+}
 
-	response, err := self.runCommand(cmd)
+func (self Task) Deploy(option DeployOption) (io.ReadCloser, error) {
+	buildOnly, err := option.BuildOnly()
 	if err != nil {
 		return nil, err
 	}
-	return response, nil
-}
-
-func (self Task) Build() (io.ReadCloser, error) {
-	cmd := []string{
-		//"--progress", "tty",
-		"build",
+	var cmd []string
+	if buildOnly {
+		cmd = []string{"build"}
+	} else {
+		cmd = []string{"up", "-d"}
+		if option.Up == nil || option.Build == nil || *option.Build {
+			cmd = append(cmd, "--build")
+		} else {
+			cmd = append(cmd, "--no-build")
+		}
+		if option.PullImage {
+			cmd = append(cmd, "--pull", "always")
+		}
+		if option.RemoveOrphans {
+			cmd = append(cmd, "--remove-orphans")
+		}
+	}
+	if len(option.ServiceNameList) > 0 {
+		if _, err := self.Project.GetServices(option.ServiceNameList...); err != nil {
+			return nil, err
+		}
+		cmd = append(cmd, "--")
+		cmd = append(cmd, option.ServiceNameList...)
+	} else if len(self.Project.DisabledServiceNames()) > 0 {
+		cmd = append(cmd, self.Project.ServiceNames()...)
 	}
 	return self.runCommand(cmd)
 }

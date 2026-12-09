@@ -257,6 +257,9 @@ func (self Store) Sync(http *gin.Context) {
 		return
 	}
 	sourceList := make([]string, 0, len(storeRow.Setting.Mirror)+1)
+	if storeRow.Name == define.StoreSystemPluginName && storeRow.Setting.Type == define.StoreTypeDPanel && facade.GetConfig().GetString("app.env") == "debug" {
+		sourceList = append(sourceList, define.StoreSystemPluginBetaImage)
+	}
 	var daemonSourceList []string
 	if storeRow.Setting.Type != define.StoreTypeOnePanelLocal {
 		type sourceCheck struct {

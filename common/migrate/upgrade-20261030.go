@@ -23,7 +23,7 @@ func (Upgrade20261030) Upgrade() error {
 	}
 	if storeRow != nil && storeRow.Title != "" &&
 		storeRow.Setting != nil && storeRow.Setting.Type == define.StoreTypeDPanel &&
-		storeRow.Setting.Url != "" {
+		storeRow.Setting.Url == define.StoreSystemPluginZipURL {
 		return nil
 	}
 	if storeRow == nil {
@@ -36,8 +36,6 @@ func (Upgrade20261030) Upgrade() error {
 		// 其它格式的来源和应用索引不能作为系统插件继续使用。
 		storeRow.Setting = &accessor.StoreSettingOption{Type: define.StoreTypeDPanel}
 	}
-	if storeRow.Setting.Url == "" {
-		storeRow.Setting.Url = "https://github.com/DPanel-dev/plugin.git"
-	}
+	storeRow.Setting.Url = define.StoreSystemPluginZipURL
 	return dao.Store.Save(storeRow)
 }

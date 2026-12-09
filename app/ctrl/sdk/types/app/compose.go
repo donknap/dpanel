@@ -6,10 +6,9 @@ import (
 )
 
 type ComposeDeployOption struct {
-	Id                string   `json:"id" binding:"required"`
-	DeployServiceName []string `json:"deployServiceName"`
-	CreatePath        bool     `json:"createPath"`
-	RemoveOrphans     bool     `json:"removeOrphans"`
+	compose.DeployOption
+	Id         string `json:"id" binding:"required"`
+	CreatePath bool   `json:"createPath"`
 }
 
 type ComposeDetailResult struct {

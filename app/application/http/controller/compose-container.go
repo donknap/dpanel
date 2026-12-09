@@ -17,6 +17,7 @@ import (
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
+	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/exec"
@@ -32,20 +33,21 @@ import (
 
 func (self Compose) ContainerDeploy(http *gin.Context) {
 	type ParamsValidate struct {
-		Id                string          `json:"id" binding:"required"`
-		BackupId          string          `json:"backupId"`
-		Environment       []types.EnvItem `json:"environment"`
-		DeployServiceName []string        `json:"deployServiceName"`
-		CreatePath        bool            `json:"createPath"`
-		RemoveOrphans     bool            `json:"removeOrphans"`
-		PullImage         bool            `json:"pullImage"`
-		Build             bool            `json:"build"`
+		compose.DeployOption
+		Id          string          `json:"id" binding:"required"`
+		BackupId    string          `json:"backupId"`
+		Environment []types.EnvItem `json:"environment"`
+		CreatePath  bool            `json:"createPath"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
 		return
 	}
-	var err error
+	buildOnly, err := params.BuildOnly()
+	if err != nil {
+		self.JsonResponseWithError(http, err, 400)
+		return
+	}
 	dockerSdk, err := docker.NewClientWithUser(http)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
@@ -82,8 +84,10 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		self.JsonSuccessResponse(http)
 	}()
 
-	if !function.IsEmptyArray(params.DeployServiceName) {
-		composeRow.Setting.DeployServiceName = params.DeployServiceName
+	if len(params.ServiceNameList) == 0 {
+		params.ServiceNameList = composeRow.Setting.DeployServiceName
+	} else {
+		composeRow.Setting.DeployServiceName = params.ServiceNameList
 	}
 	tasker, _, err := logic.Compose{}.GetTasker(dockerSdk, &entity.Compose{
 		Name: composeRow.Name,
@@ -101,34 +105,15 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 	if err != nil {
 		return
 	}
-	if err = (logic.Compose{}).ValidateRelativeBindMounts(tasker); err != nil {
-		return
-	}
-
-	// 添加禁用服务，只有部署的时候需要，避免在获取详情时拿不到全部服务
-	if !function.IsEmptyArray(composeRow.Setting.DeployServiceName) {
-		serviceList, serviceErr := tasker.Project.GetServices()
-		if serviceErr != nil {
-			err = serviceErr
+	if !buildOnly {
+		if err = (logic.Compose{}).ValidateRelativeBindMounts(tasker); err != nil {
 			return
 		}
-		for _, item := range serviceList {
-			if !function.InArray(composeRow.Setting.DeployServiceName, item.Name) {
-				tasker.Project = tasker.Project.WithServicesDisabled(item.Name)
-			}
+		if params.CreatePath {
+			tasker.CreateBindPath()
 		}
 	}
-
-	if params.CreatePath {
-		tasker.CreateBindPath()
-	}
-
-	var response io.ReadCloser
-	if params.Build {
-		response, err = tasker.Build()
-	} else {
-		response, err = tasker.Deploy(params.RemoveOrphans, params.PullImage)
-	}
+	response, err := tasker.Deploy(params.DeployOption)
 	if err != nil {
 		return
 	}
@@ -161,14 +146,40 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		return
 	}
 
-	// 查看当前任务下的容器 hash 值是否部署成功
+	if buildOnly {
+		return
+	}
+
 	runCompose := logic.Compose{}.LsItem(composeRow.Name)
-	if runCompose == nil || len(runCompose.ContainerList) != len(tasker.Project.Services) {
+	if runCompose == nil {
+		err = function.ErrorMessage(define.ErrorMessageCommonDeployIncorrect)
+		return
+	}
+	containerList := runCompose.ContainerList
+	if len(params.ServiceNameList) > 0 {
+		serviceRunMap := make(map[string]bool, len(params.ServiceNameList))
+		for _, name := range params.ServiceNameList {
+			serviceRunMap[name] = false
+		}
+		containerList = make([]compose.TaskResultRunContainerResult, 0, len(params.ServiceNameList))
+		for _, item := range runCompose.ContainerList {
+			if _, ok := serviceRunMap[item.Service]; ok {
+				containerList = append(containerList, item)
+				serviceRunMap[item.Service] = true
+			}
+		}
+		for _, found := range serviceRunMap {
+			if !found {
+				err = function.ErrorMessage(define.ErrorMessageCommonDeployIncorrect)
+				return
+			}
+		}
+	} else if len(containerList) != len(tasker.Project.Services) {
 		err = function.ErrorMessage(define.ErrorMessageCommonDeployIncorrect)
 		return
 	}
 
-	for _, item := range runCompose.ContainerList {
+	for _, item := range containerList {
 		if item.Container.State != container.StateRunning {
 			err = function.ErrorMessage(define.ErrorMessageCommonDeployIncorrect)
 			return
@@ -176,7 +187,7 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 	}
 
 	// 如果当前容器配置过转发，则加入 dpanel-local 网络
-	for _, item := range runCompose.ContainerList {
+	for _, item := range containerList {
 		if row, err := dao.SiteDomain.Where(dao.SiteDomain.ContainerID.In(item.Container.Names...)).First(); err == nil {
 			_ = dockerSdk.NetworkConnect(dockerSdk.Ctx, types.NetworkItem{
 				Name: define.DPanelProxyNetworkName,
@@ -191,7 +202,7 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		composeRow.Setting.Store.AppName == "php" {
 		_ = dockerSdk.NetworkConnect(dockerSdk.Ctx, types.NetworkItem{
 			Name: define.DPanelProxyNetworkName,
-		}, runCompose.ContainerList[0].Container.Names[0])
+		}, containerList[0].Container.Names[0])
 
 		_, _ = progress.Write([]byte("Start install PHP_EXTENSIONS \n"))
 		if phpExt, _, ok := function.PluckArrayItemWalk(params.Environment, func(item types.EnvItem) bool {
@@ -201,7 +212,7 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 			var cmd exec.Executor
 			cmd, err = containerexec.New(
 				containerexec.WithDockerClient(dockerSdk.Client),
-				containerexec.WithContainerName(runCompose.ContainerList[0].Container.ID),
+				containerexec.WithContainerName(containerList[0].Container.ID),
 				containerexec.WithCommandName("install-ext"),
 				containerexec.WithArgs(phpExt.Value),
 				containerexec.WithCtx(progress.Context()),

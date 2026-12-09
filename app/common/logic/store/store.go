@@ -38,7 +38,7 @@ var builtinStoreMirrorMap = map[string][]string{
 		"registry.cn-hangzhou.aliyuncs.com/dpanel/store:okxlin",
 		"dpanel/store:okxlin",
 	},
-	"https://github.com/DPanel-dev/plugin": {
+	define.StoreSystemPluginRepositoryURL: {
 		"registry.cn-hangzhou.aliyuncs.com/dpanel/plugin:latest",
 		"dpanel/plugin:latest",
 	},
@@ -64,8 +64,13 @@ func New(storeRow *entity.Store, tempPath string, optionList ...SourceOption) (S
 		base.dockerClient = option.DockerClient
 	}
 	repositoryURL := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(storeRow.Setting.Url), "/"), ".git")
+	if storeRow.Setting.Type == define.StoreTypeDPanel && storeRow.Setting.Url == define.StoreSystemPluginZipURL {
+		repositoryURL = define.StoreSystemPluginRepositoryURL
+	}
 	if mirrorList, ok := builtinStoreMirrorMap[repositoryURL]; ok {
-		storeRow.Setting.Url = repositoryURL + ".git"
+		if storeRow.Setting.Url != define.StoreSystemPluginZipURL {
+			storeRow.Setting.Url = repositoryURL + ".git"
+		}
 		// nil 使用内置来源，显式传入的地址或空列表由调用方决定。
 		if storeRow.Setting.Mirror == nil {
 			storeRow.Setting.Mirror = slices.Clone(mirrorList)
