@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"embed"
 	_ "embed"
 	"fmt"
@@ -128,6 +129,19 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
+		// DP_RUN_IN_CONTAINER 也用于本地模拟，不应因此在宿主机写标记。
+		if _, err := os.Stat("/.dockerenv"); err == nil {
+			token := rand.Text()
+			if err = os.MkdirAll(filepath.Dir(define.PanelContainerEnvPath), 0700); err == nil {
+				err = os.WriteFile(define.PanelContainerEnvPath, []byte("token="+token+"\n"), 0600)
+			}
+			if err != nil {
+				slog.Warn("write dpanel container marker", "error", err)
+			} else {
+				storage.Cache.Set(define.PanelContainerEnvPath, token, cache.NoExpiration)
+				defer os.Remove(define.PanelContainerEnvPath)
+			}
+		}
 		err = initDocker()
 		if err != nil {
 			panic(err)
@@ -237,6 +251,8 @@ func initDb() error {
 		return err
 	}
 	migrateTableData := []migrate.Updater{
+		// 旧迁移会整行保存 Compose，先转换历史商店来源。
+		&migrate.Upgrade20261209{},
 		&migrate.Upgrade20240909{},
 		&migrate.Upgrade20250106{},
 		&migrate.Upgrade20250113{},

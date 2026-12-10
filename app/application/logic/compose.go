@@ -170,7 +170,8 @@ func (self Compose) Ls() []*compose.ProjectResult {
 			if configFiles, ok := summary.Labels[define.ComposeLabelConfigFiles]; ok {
 				task.ConfigFileList = append(task.ConfigFileList, function.PluckArrayWalk(strings.Split(configFiles, ","), func(item string) (string, bool) {
 					item = function.PathSeparatorToSlash(item)
-					return item, !function.InArray(task.ConfigFileList, item)
+					// 标准输入的覆盖配置不是可重新打开的项目文件。
+					return item, item != "-" && !function.InArray(task.ConfigFileList, item)
 				})...)
 			}
 			status = append(status, summary.State)

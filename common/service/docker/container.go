@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"fmt"
@@ -170,6 +171,31 @@ func (self Client) ContainerByField(ctx context.Context, field string, name ...s
 		result[key] = &temp
 	}
 	return result, nil
+}
+
+// ContainerOpenFile 返回普通文件的内容和属性；调用方负责关闭内容流。
+func (self Client) ContainerOpenFile(containerRef, filePath string) (io.ReadCloser, container.PathStat, error) {
+	archive, stat, err := self.Client.CopyFromContainer(self.Ctx, containerRef, filePath)
+	if err != nil {
+		return nil, stat, err
+	}
+	if !stat.Mode.IsRegular() {
+		return nil, stat, errors.Join(fmt.Errorf("%s is not a regular file", filePath), archive.Close())
+	}
+	reader := tar.NewReader(archive)
+	header, err := reader.Next()
+	if err != nil {
+		return nil, stat, errors.Join(err, archive.Close())
+	}
+	if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
+		return nil, stat, errors.Join(fmt.Errorf("unsupported archive entry type %d", header.Typeflag), archive.Close())
+	}
+	// 大小以实际返回的文件流为准，避免文件在 Docker 取属性后变化。
+	stat.Size = header.Size
+	return struct {
+		io.Reader
+		io.Closer
+	}{reader, archive}, stat, nil
 }
 
 func (self Client) ContainerImport(ctx context.Context, containerName string, dstPath string, reader io.Reader) error {

@@ -268,7 +268,12 @@ func (self *File) materialize() (err error) {
 		}
 	}()
 	if self.loadContent {
-		if err = self.fs.readFile(self.backendName, file); err != nil {
+		source, _, err := self.fs.sdk.ContainerOpenFile(self.fs.targetContainerName, self.backendName)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(file, source)
+		if err = errors.Join(err, source.Close()); err != nil {
 			return err
 		}
 	}

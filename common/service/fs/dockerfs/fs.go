@@ -541,26 +541,6 @@ func (self *Fs) transferTarget(sourceName, targetName string) (string, string, s
 	return source, target, agentTarget, nil
 }
 
-func (self *Fs) readFile(name string, target io.Writer) (err error) {
-	archive, _, err := self.sdk.Client.CopyFromContainer(self.sdk.Ctx, self.targetContainerName, name)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		err = errors.Join(err, archive.Close())
-	}()
-	tarReader := tar.NewReader(archive)
-	header, err := tarReader.Next()
-	if err != nil {
-		return err
-	}
-	if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-		return fmt.Errorf("unsupported archive entry type %d", header.Typeflag)
-	}
-	_, err = io.CopyN(target, tarReader, header.Size)
-	return err
-}
-
 func (self *Fs) writeFile(backendName string, file *os.File, info os.FileInfo) (err error) {
 	offset, err := file.Seek(0, io.SeekCurrent)
 	if err != nil {

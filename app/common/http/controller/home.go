@@ -835,7 +835,8 @@ func (self Home) GetStatList(http *gin.Context) {
 
 	readerCtx := progress.Context()
 	stopSDKCancel := context.AfterFunc(sdk.Ctx, progress.Close)
-	dockerData, err := (statLogic.Stat{}).ReadDockerStat(readerCtx, sdk)
+	collector := statLogic.Stat{}
+	dockerData, err := collector.ReadDockerStat(readerCtx, sdk)
 	if err != nil {
 		stopSDKCancel()
 		progress.Close()
@@ -847,7 +848,7 @@ func (self Home) GetStatList(http *gin.Context) {
 	if sdk.DockerEnv.EnableSystemStat {
 		systemData = make(chan statLogic.SystemStatFrame)
 		go func(result chan<- statLogic.SystemStatFrame) {
-			if err := (statLogic.Stat{}).ReadSystemStat(readerCtx, sdk, result); err != nil {
+			if err := collector.ReadSystemStat(readerCtx, sdk, result); err != nil {
 				errChan <- err
 			}
 		}(systemData)
@@ -862,7 +863,7 @@ func (self Home) GetStatList(http *gin.Context) {
 			case err := <-errChan:
 				return nil, err
 			case <-readerCtx.Done():
-				return nil, readerCtx.Err()
+				return nil, nil
 			case value, ok := <-dockerData:
 				if !ok {
 					dockerData = nil
@@ -914,11 +915,15 @@ func (self Home) GetStatList(http *gin.Context) {
 		}
 	}
 	result, err := readStat()
-	if err != nil {
+	if err != nil || result == nil {
 		ticker.Stop()
 		stopSDKCancel()
 		progress.Close()
-		self.JsonResponseWithError(http, err, 500)
+		if err != nil {
+			self.JsonResponseWithError(http, err, 500)
+			return
+		}
+		self.JsonResponseWithoutError(http, nil)
 		return
 	}
 	go func() {
@@ -929,9 +934,10 @@ func (self Home) GetStatList(http *gin.Context) {
 		for {
 			result, err := readStat()
 			if err != nil {
-				if readerCtx.Err() == nil {
-					slog.Warn("home get stat list stream", "dockerEnvName", sdk.Name, "error", err)
-				}
+				slog.Warn("home get stat list stream", "dockerEnvName", sdk.Name, "error", err)
+				return
+			}
+			if result == nil {
 				return
 			}
 			progress.BroadcastMessage(result)

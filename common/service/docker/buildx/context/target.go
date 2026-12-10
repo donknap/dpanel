@@ -1,7 +1,6 @@
 package context
 
 import (
-	"archive/tar"
 	"errors"
 	"fmt"
 	"io"
@@ -53,25 +52,17 @@ func (self *contextService) getTarget() (target, error) {
 }
 
 func (self *contextService) readTargetConfig(target target) (string, error) {
-	archive, _, err := self.sdk.Client.CopyFromContainer(self.sdk.Ctx, target.ID, "/etc/buildkit/buildkitd.toml")
+	file, stat, err := self.sdk.ContainerOpenFile(target.ID, "/etc/buildkit/buildkitd.toml")
 	if err != nil {
 		return "", fmt.Errorf("read buildkit config from %s: %w", target.Name, err)
 	}
-	defer archive.Close()
-	reader := tar.NewReader(archive)
-	header, err := reader.Next()
-	if err != nil {
-		return "", fmt.Errorf("read buildkit config archive: %w", err)
+	defer file.Close()
+	if stat.Size > 4*1024*1024 {
+		return "", fmt.Errorf("buildkit config exceeds 4 MiB")
 	}
-	if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-		return "", fmt.Errorf("buildkit config is not a regular file")
-	}
-	content, err := io.ReadAll(io.LimitReader(reader, 4*1024*1024+1))
+	content, err := io.ReadAll(file)
 	if err != nil {
 		return "", err
-	}
-	if len(content) > 4*1024*1024 {
-		return "", fmt.Errorf("buildkit config exceeds 4 MiB")
 	}
 	return string(content), nil
 }

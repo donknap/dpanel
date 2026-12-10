@@ -2,15 +2,19 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime"
 	"strings"
 	"sync"
 
+	"github.com/compose-spec/compose-go/v2/dotenv"
 	types3 "github.com/compose-spec/compose-go/v2/types"
+	"github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/container"
 	dockerEvents "github.com/docker/docker/api/types/events"
+	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/network"
 	logic2 "github.com/donknap/dpanel/app/application/logic"
 	"github.com/donknap/dpanel/app/common/logic"
@@ -78,6 +82,54 @@ func (self Docker) ClearMessages() {
 	dockerMessageMu.Unlock()
 }
 
+func (self Docker) findPanelCotnainer(sdk *docker.Client) (container.InspectResponse, error) {
+	containerRef := ""
+	if token, ok := storage.LoadCache[string](define.PanelContainerEnvPath); ok {
+		list, err := sdk.Client.ContainerList(sdk.Ctx, container.ListOptions{
+			Filters: filters.NewArgs(filters.Arg("label", define.PanelLabelVersion)),
+		})
+		if err != nil {
+			return container.InspectResponse{}, err
+		}
+		for _, item := range list {
+			file, stat, err := sdk.ContainerOpenFile(item.ID, define.PanelContainerEnvPath)
+			if errdefs.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return container.InspectResponse{}, fmt.Errorf("read dpanel marker in %s: %w", item.ID, err)
+			}
+			if stat.Size > 4096 {
+				file.Close()
+				return container.InspectResponse{}, fmt.Errorf("invalid dpanel marker file in %s", item.ID)
+			}
+			env, err := dotenv.Parse(file)
+			file.Close()
+			if err != nil {
+				// dotenv 的解析错误可能包含标记文件的原文。
+				return container.InspectResponse{}, fmt.Errorf("invalid dpanel marker format in %s", item.ID)
+			}
+			if env["token"] != token {
+				continue
+			}
+			if containerRef != "" {
+				return container.InspectResponse{}, errors.New("multiple containers match dpanel marker")
+			}
+			containerRef = item.ID
+		}
+	}
+	method := "token"
+	if containerRef == "" {
+		containerRef = facade.GetConfig().GetString("app.name")
+		method = "app.name"
+	}
+	info, err := sdk.Client.ContainerInspect(sdk.Ctx, containerRef)
+	if err == nil && info.ContainerJSONBase != nil {
+		slog.Info("dpanel container found", "method", method, "name", strings.TrimPrefix(info.Name, "/"))
+	}
+	return info, err
+}
+
 func (self Docker) Daemon(e event.DockerDaemonPayload) {
 	slog.Debug("docker daemon/event start", "info", e)
 
@@ -141,10 +193,9 @@ func (self Docker) Daemon(e event.DockerDaemonPayload) {
 		}
 
 		// 面板信息总是从默认环境中获取
-		dpanelContainerName := facade.GetConfig().GetString("app.name")
 		if function.IsRunInDocker() {
 			result.RunIn = types2.DPanelRunInContainer
-			if info, err := sdk.Client.ContainerInspect(sdk.Ctx, dpanelContainerName); err == nil {
+			if info, err := self.findPanelCotnainer(sdk); err == nil {
 				info.ExecIDs = make([]string, 0)
 				result.ContainerInfo = info
 				result.DataMounts = nil

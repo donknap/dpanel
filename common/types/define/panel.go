@@ -10,6 +10,7 @@ const (
 )
 
 const (
-	PanelLabelVersion = "com.dpanel.version"
-	PanelLabelRelease = "com.dpanel.release"
+	PanelContainerEnvPath = "/run/dpanel/.dpanelenv"
+	PanelLabelVersion     = "com.dpanel.version"
+	PanelLabelRelease     = "com.dpanel.release"
 )
