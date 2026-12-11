@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,7 +20,6 @@ import (
 	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/docker/types"
-	"github.com/donknap/dpanel/common/service/exec/local"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
 )
@@ -95,6 +93,14 @@ func (self Store) GetAppComposeDetail(storeRow *entity.Store, option StoreAppCom
 		},
 		ComposeFile: filepath.Base(composePath),
 		SourceDir:   filepath.Join(storage.Local{}.GetStorePath(), storeRow.Name, filepath.Dir(composePath)),
+	}
+	if len(version.Script) > 0 {
+		detail.Detail.Setting.Script = &compose.Script{
+			Init:      function.PathSeparatorToSlash(version.Script["init.sh"]),
+			Install:   function.PathSeparatorToSlash(version.Script["install.sh"]),
+			Upgrade:   function.PathSeparatorToSlash(version.Script["upgrade.sh"]),
+			Uninstall: function.PathSeparatorToSlash(version.Script["uninstall.sh"]),
+		}
 	}
 	storeRoot, err := os.OpenRoot(storage.Local{}.GetStorePath())
 	if err != nil {
@@ -217,7 +223,7 @@ func (self Store) GetAppComposeDetail(storeRow *entity.Store, option StoreAppCom
 	return detail, nil
 }
 
-func (self Store) InstallApp(dockerSdk *docker.Client, storeType string, detail *ComposeDetail, targetPath string) ([]string, error) {
+func (self Store) InstallApp(dockerSdk *docker.Client, storeType string, detail *ComposeDetail, targetPath string) error {
 	if name, ok := map[string]string{
 		define.StoreTypeOnePanel:      define.StoreTypeOnePanelNetwork,
 		define.StoreTypeOnePanelLocal: define.StoreTypeOnePanelNetwork,
@@ -228,41 +234,16 @@ func (self Store) InstallApp(dockerSdk *docker.Client, storeType string, detail 
 				_, err = dockerSdk.Client.NetworkCreate(dockerSdk.Ctx, name, network.CreateOptions{})
 			}
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
-	// 表单配置已由 Compose.Create 保存，模板只补充附属文件。
-	fileList, err := function.CopyDir(targetPath, detail.SourceDir, function.CopyDirOption{
-		Mode: function.CopyModeSkip,
-		ExcludeFileList: []string{
-			detail.ComposeFile, define.ComposeProjectDeployOverrideFileName, define.ComposeDefaultEnvFileName,
-		},
-	})
-	if err != nil {
-		return fileList, err
+	if err := os.MkdirAll(targetPath, os.ModePerm); err != nil {
+		return err
 	}
 	envLineList := make([]string, 0, len(detail.Detail.Setting.Environment))
 	for _, item := range detail.Detail.Setting.Environment {
 		envLineList = append(envLineList, fmt.Sprintf("%s=%s", item.Name, strconv.Quote(strings.ReplaceAll(item.Value, "$", "$$"))))
 	}
-	if err = os.WriteFile(filepath.Join(targetPath, define.ComposeDefaultEnvFileName), []byte(strings.Join(envLineList, "\n")), 0o600); err != nil {
-		return fileList, err
-	}
-	if storeType == define.StoreTypeOnePanel || storeType == define.StoreTypeOnePanelLocal {
-		initScript := filepath.Join(targetPath, "scripts", "init.sh")
-		if _, err := os.Stat(initScript); err == nil {
-			if cmd, err := local.New(
-				local.WithCommandName("sh"),
-				local.WithArgs(initScript),
-				local.WithDir(targetPath),
-			); err == nil {
-				defer func() { _ = cmd.Close() }()
-				if err = cmd.Run(); err != nil {
-					slog.Debug("store deploy run init.sh", "error", err)
-				}
-			}
-		}
-	}
-	return fileList, nil
+	return os.WriteFile(filepath.Join(targetPath, define.ComposeDefaultEnvFileName), []byte(strings.Join(envLineList, "\n")), 0o600)
 }

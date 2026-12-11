@@ -109,6 +109,9 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		if err = (logic.Compose{}).ValidateRelativeBindMounts(tasker); err != nil {
 			return
 		}
+		if err = composeRow.Setting.Script.Run(http.Request.Context(), filepath.Dir(tasker.ComposeFiles[0]), compose.ScriptInstall); err != nil {
+			return
+		}
 		if params.CreatePath {
 			tasker.CreateBindPath()
 		}
@@ -314,6 +317,17 @@ func (self Compose) ContainerDestroy(http *gin.Context) {
 	}
 
 	if params.DeleteData && composeRow.ID > 0 {
+		if script := composeRow.Setting.Script; script != nil && script.Uninstall != "" {
+			// 删除残缺任务不要求 YAML 仍能解析。
+			composeFile, _, err := composeRow.Setting.GetUriPath(composeRow.Name)
+			if err == nil {
+				err = script.Run(http.Request.Context(), filepath.Dir(composeFile), compose.ScriptUninstall)
+			}
+			if err != nil {
+				self.JsonResponseWithError(http, err, 500)
+				return
+			}
+		}
 		_, err := dao.Compose.Where(dao.Compose.ID.Eq(composeRow.ID)).Delete()
 		if err != nil {
 			self.JsonResponseWithError(http, err, 500)

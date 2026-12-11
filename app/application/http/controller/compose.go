@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	http2 "net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -21,6 +23,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/donknap/dpanel/app/application/logic"
+	"github.com/donknap/dpanel/app/common/logic/store"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
@@ -48,7 +51,7 @@ type Compose struct {
 func (self Compose) SyncDir(http *gin.Context) {
 	type ParamsValidate struct {
 		Id       string `json:"id" binding:"required"`
-		BackupId string `json:"backupId"`
+		BackupId string `json:"backupId"` // 同步失败时只回退到本次保存对应的备份；不传则不回退，不按任务查找最近一次备份。
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
@@ -64,6 +67,10 @@ func (self Compose) SyncDir(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
+	// 同一任务的同步必须先取得锁再读记录，避免两个请求都按未初始化执行。
+	lock := storage.NewMutex(fmt.Sprintf("compose:sync-dir:%d", id))
+	lock.Lock()
+	defer lock.Unlock()
 	composeRow, err := (logic.Compose{}).Get(params.Id)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
@@ -94,6 +101,82 @@ func (self Compose) SyncDir(http *gin.Context) {
 		self.JsonSuccessResponse(http)
 	}()
 
+	composeFile, _, err := composeRow.Setting.GetUriPath(composeRow.Name)
+	if err != nil {
+		return
+	}
+	sourceDir := filepath.Dir(composeFile)
+	if registered := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && registered != nil {
+		if sourceDir != (storage.Local{}).GetComposeProjectPath(composeRow.Setting.DockerEnvName, function.SafeFileName(composeRow.Name)) {
+			err = function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+			return
+		}
+		var storeRow *entity.Store
+		storeRow, err = dao.Store.Where(dao.Store.Name.Eq(registered.Name)).First()
+		if err != nil {
+			return
+		}
+		if storeRow.Setting == nil || storeRow.Setting.Type != registered.Type || storeRow.Setting.Url != registered.Url {
+			err = function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+			return
+		}
+		var version accessor.StoreAppVersionItem
+		_, version, err = store.GetApp(storeRow, accessor.StoreAppInstallDetail{StoreId: storeRow.ID, AppName: registered.AppName, Version: registered.AppVersion})
+		if err != nil {
+			return
+		}
+		composePath := function.SlashPathToSystem(version.ComposeFile)
+		var storeRoot, appStore, templateDir *os.Root
+		storeRoot, err = os.OpenRoot(storage.Local{}.GetStorePath())
+		if err != nil {
+			return
+		}
+		defer storeRoot.Close()
+		appStore, err = storeRoot.OpenRoot(storeRow.Name)
+		if err != nil {
+			return
+		}
+		defer appStore.Close()
+		relPath, _ := filepath.Rel(storeRow.Name, composePath) // GetApp 已校验模板路径位于该商店内。
+		templateDir, err = appStore.OpenRoot(filepath.Dir(relPath))
+		if err != nil {
+			return
+		}
+		defer templateDir.Close()
+		var fileList []string
+		fileList, err = function.CopyDir(sourceDir, templateDir.Name(), function.CopyDirOption{
+			Mode:            function.CopyModeSkip,
+			ExcludeFileList: []string{filepath.Base(composePath), define.ComposeProjectDeployOverrideFileName, define.ComposeDefaultEnvFileName},
+		})
+		defer func() {
+			if err != nil {
+				for index := len(fileList) - 1; index >= 0; index-- {
+					if removeErr := os.Remove(fileList[index]); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+						err = errors.Join(err, removeErr)
+					}
+				}
+			}
+		}()
+		if err != nil {
+			return
+		}
+	}
+	script := composeRow.Setting.Script
+	if script != nil && script.Init != "" && !script.InitDone && (composeRow.Setting.Type != accessor.ComposeTypeOutPath || composeRow.Setting.IsDelegate()) {
+		if err = script.Run(http.Request.Context(), sourceDir, compose.ScriptInit); err == nil {
+			script.InitDone = true
+			if err = dao.Compose.Save(composeRow); err != nil {
+				return
+			}
+		} else {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				return
+			}
+			// 兼容既有商店：非零退出允许继续同步，但下次仍可重试。
+			slog.Debug("compose init script failed", "task", composeRow.Name, "error", err)
+		}
+	}
 	tasker, _, err := (logic.Compose{}).GetTasker(dockerSdk, composeRow)
 	if err != nil {
 		return
@@ -101,7 +184,7 @@ func (self Compose) SyncDir(http *gin.Context) {
 	if err = (logic.Compose{}).ValidateRelativeBindMounts(tasker); err != nil {
 		return
 	}
-	sourceDir := filepath.Dir(tasker.ComposeFiles[0])
+	sourceDir = filepath.Dir(tasker.ComposeFiles[0])
 	targetDir := tasker.WorkingDir
 	if composeRow.Setting.Type == accessor.ComposeTypeOutPath && !composeRow.Setting.IsDelegate() {
 		return
@@ -114,7 +197,12 @@ func (self Compose) SyncDir(http *gin.Context) {
 		err = (logic.Compose{}).SyncLocalDir(sourceDir, workingDir)
 	}
 	if err == nil && dockerSdk.DockerEnv.IsRemote() {
-		err = (logic.Compose{}).SyncRemoteDir(http, dockerSdk, sourceDir, targetDir, composeRow.Setting.Type == accessor.ComposeTypeOutPath)
+		hostTarget := composeRow.Setting.Type == accessor.ComposeTypeOutPath
+		if composeRow.Setting.Type == accessor.ComposeTypeStore {
+			// 命名卷和盘符路径走现有数据挂载；宿主机绝对路径直接使用部署的工作目录。
+			hostTarget = path.IsAbs(targetDir) && !strings.HasPrefix(targetDir, define.ComposeVolumeCheckPath+"/")
+		}
+		err = (logic.Compose{}).SyncRemoteDir(http, dockerSdk, sourceDir, targetDir, hostTarget)
 	}
 }
 
@@ -496,7 +584,7 @@ func (self Compose) GetDetail(http *gin.Context) {
 		"project":       &types.Project{},
 		"containerList": logic.Compose{}.Ps(composeRow.Name),
 		"detail":        composeRow,
-		"error":         "",
+		"error":         "", // 详情页负责编辑和部署，所以这里即使有错也要正常的200 响应由前端来阻断或是增中其它操作
 	}
 	if tasker != nil {
 		data["yaml"] = tasker.GetYaml()

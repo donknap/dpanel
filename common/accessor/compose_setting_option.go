@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/donknap/dpanel/common/function"
+	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
@@ -43,6 +44,7 @@ type ComposeSettingOption struct {
 	Type              string              `json:"type"`
 	Uri               []string            `json:"uri,omitempty"`
 	RemoteUrl         string              `json:"remoteUrl,omitempty"`
+	Script            *compose.Script     `json:"script,omitempty"`
 	Store             *ComposeStoreOption `json:"store,omitempty"`
 	Environment       []types.EnvItem     `json:"environment,omitempty"`
 	DockerEnvName     string              `json:"dockerEnvName,omitempty"`

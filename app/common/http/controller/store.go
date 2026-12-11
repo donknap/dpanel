@@ -17,6 +17,7 @@ import (
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
+	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/storage"
@@ -388,6 +389,9 @@ func (self Store) Deploy(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
+	lock := storage.NewMutex("compose:sync-dir:" + strconv.FormatInt(id, 10))
+	lock.Lock()
+	defer lock.Unlock()
 	composeRow, err := dao.Compose.Where(dao.Compose.ID.Eq(int32(id))).First()
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
@@ -438,14 +442,9 @@ func (self Store) Deploy(http *gin.Context) {
 			return
 		}
 	}
-	storeFileList, err := (logic.Store{}).InstallApp(dockerSdk, storeRow.Setting.Type, detail, filepath.Dir(composeFile))
+	err = (logic.Store{}).InstallApp(dockerSdk, storeRow.Setting.Type, detail, filepath.Dir(composeFile))
 	defer func() {
 		if err != nil {
-			for index := len(storeFileList) - 1; index >= 0; index-- {
-				if removeErr := os.Remove(storeFileList[index]); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-					err = errors.Join(err, removeErr)
-				}
-			}
 			if envFileInfo == nil {
 				if removeErr := os.Remove(envFilePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 					err = errors.Join(err, removeErr)
@@ -460,6 +459,18 @@ func (self Store) Deploy(http *gin.Context) {
 		return
 	}
 	composeRow.Setting.Environment = detail.Detail.Setting.Environment
+	if script := composeRow.Setting.Script; script == nil {
+		composeRow.Setting.Script = detail.Detail.Setting.Script
+	} else {
+		template := detail.Detail.Setting.Script
+		if template == nil {
+			template = &compose.Script{}
+		}
+		script.Init = template.Init
+		script.Install = template.Install
+		script.Upgrade = template.Upgrade
+		script.Uninstall = template.Uninstall
+	}
 	composeRow.Setting.Store = &accessor.ComposeStoreOption{
 		Type:       storeRow.Setting.Type,
 		Name:       storeRow.Name,
