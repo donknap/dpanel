@@ -298,7 +298,8 @@ func (self Compose) Sync(dockerEnvName string) error {
 		} else if dbComposeRow.Setting.DockerEnvName == dockerEnvName && (dbComposeRow.Setting.Type != accessor.ComposeTypeOutPath || dbComposeRow.Setting.IsDelegate()) {
 			composeFile, _, err := dbComposeRow.Setting.GetUriPath(dbComposeRow.Name)
 			if err != nil {
-				return err
+				slog.Warn("compose sync skip invalid compose setting", "id", dbComposeRow.ID, "name", dbComposeRow.Name, "error", err)
+				continue
 			}
 			if _, err = os.Lstat(filepath.Dir(composeFile)); errors.Is(err, os.ErrNotExist) {
 				if _, err = dao.Compose.Where(dao.Compose.ID.Eq(dbComposeRow.ID)).Delete(); err != nil {
