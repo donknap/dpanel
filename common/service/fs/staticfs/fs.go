@@ -14,24 +14,41 @@ import (
 
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/storage"
+	"github.com/donknap/dpanel/common/types/event"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 )
 
-func NewStaticFs(fs fs.FS) http.FileSystem {
-	var cacheDir string
+func NewStaticFs(asset fs.FS) http.FileSystem {
+	tempDir := os.TempDir()
+	cacheName := "dpanel_js_cache"
 	if facade.GetConfig().GetString("app.env") == "debug" {
-		cacheDir, _ = storage.Local{}.CreateTempDir("dpanel_js_cache")
-	} else {
-		cacheDir = filepath.Join(os.TempDir(), "dpanel_js_cache")
+		tempDir = storage.Local{}.GetLocalTempDir()
+		cacheName = "dpanel-temp-dpanel_js_cache"
 	}
-	slog.Debug("js cache:", "path", cacheDir)
-	_ = os.RemoveAll(cacheDir)
-	_ = os.MkdirAll(cacheDir, 0755)
 
-	return StaticFs{
-		fs:       http.FS(fs),
-		cacheDir: cacheDir,
+	cacheDir := filepath.Join(tempDir, cacheName)
+	err := os.RemoveAll(cacheDir)
+	if err == nil {
+		err = os.MkdirAll(cacheDir, 0755)
 	}
+	if err == nil {
+		return StaticFs{fs: http.FS(asset), cacheDir: cacheDir}
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		cacheDir, err = os.MkdirTemp(tempDir, cacheName+"_*")
+	}
+	if err != nil {
+		slog.Warn("web asset cache unavailable", "error", err)
+		return StaticFs{fs: http.FS(asset)}
+	}
+	if err := facade.Event.Subscribe(event.AppShutdown, func() {
+		if err := os.RemoveAll(cacheDir); err != nil {
+			slog.Warn("failed to remove web asset cache", "error", err)
+		}
+	}); err != nil {
+		slog.Warn("failed to register web asset cache cleanup", "error", err)
+	}
+	return StaticFs{fs: http.FS(asset), cacheDir: cacheDir}
 }
 
 type StaticFs struct {
@@ -44,9 +61,11 @@ func (self StaticFs) Open(name string) (http.File, error) {
 		return self.fs.Open(name)
 	}
 
-	cleanName := filepath.Clean(name)
-	cachePath := filepath.Join(self.cacheDir, cleanName)
+	if self.cacheDir == "" {
+		return nil, errors.New("web asset cache unavailable")
+	}
 
+	cachePath := filepath.Join(self.cacheDir, filepath.Clean(name))
 	if cachedFile, err := os.Open(cachePath); err == nil {
 		return cachedFile, nil
 	}

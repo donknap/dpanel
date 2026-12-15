@@ -14,6 +14,7 @@ import (
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker/types"
+	"github.com/donknap/dpanel/common/service/storage"
 	sourcesync "github.com/donknap/dpanel/common/service/sync"
 	"github.com/donknap/dpanel/common/types/define"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -53,11 +54,24 @@ func (self OnePanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Sto
 			}
 		}
 	}()
+	workspace, err := (storage.Local{}).CreateTempDir("")
+	if err != nil {
+		return nil, err
+	}
+	syncService, err := sourcesync.New(workspace)
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(workspace))
+	}
+	defer func() {
+		if err := syncService.Close(); err != nil {
+			slog.Warn("remove store sync workspace", "error", err)
+		}
+	}()
 	stagePath := filepath.Join(stageRoot, self.row.Name)
 	if sourcesync.IsGit(sourceURL) {
-		err = sourcesync.ByGit(ctx, sourceURL, stagePath, stageRoot, sourcesync.GitOption{})
+		err = syncService.ByGit(ctx, sourceURL, stagePath, sourcesync.GitOption{})
 	} else if sourcesync.IsOci(sourceURL) {
-		err = sourcesync.ByOci(ctx, sourceURL, stagePath, stageRoot, sourcesync.OciOption{
+		err = syncService.ByOci(ctx, sourceURL, stagePath, sourcesync.OciOption{
 			Platform:     v1.Platform{OS: "linux", Architecture: "amd64"},
 			DockerClient: self.dockerClient,
 		})

@@ -1,28 +1,81 @@
 package logic
 
 import (
-	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 
-	"github.com/compose-spec/compose-go/v2/dotenv"
-	"github.com/docker/docker/api/types/network"
-	"github.com/docker/docker/errdefs"
 	"github.com/donknap/dpanel/app/common/logic/store"
 	"github.com/donknap/dpanel/common/accessor"
+	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
-	"github.com/donknap/dpanel/common/service/compose"
-	"github.com/donknap/dpanel/common/service/docker"
-	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
 )
+
+type Store struct{ row *entity.Store }
+
+type StoreApp struct {
+	accessor.StoreAppDetail
+	Source *entity.Store
+}
+
+type StoreAppVersion struct {
+	store.VersionTemplate
+	App *StoreApp
+}
+
+func (Store) NewByID(id int32) (*Store, error) {
+	row, err := dao.Store.Where(dao.Store.ID.Eq(id)).First()
+	if err != nil {
+		return nil, err
+	}
+	return &Store{row: row}, nil
+}
+
+func (Store) NewByName(name string) (*Store, error) {
+	row, err := dao.Store.Where(dao.Store.Name.Eq(name)).First()
+	if err != nil {
+		return nil, err
+	}
+	return &Store{row: row}, nil
+}
+
+func (self *Store) GetApp(name string) (*StoreApp, error) {
+	if self.row.Setting == nil || !function.IsSafeString(self.row.Name, function.StringRuleName) || !function.IsSafeString(name, function.StringRuleName) {
+		return nil, os.ErrPermission
+	}
+	app, _, ok := function.PluckArrayItemWalk(self.row.Setting.Apps, func(item accessor.StoreAppDetail) bool { return item.Name == name })
+	if !ok {
+		return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+	}
+	return &StoreApp{StoreAppDetail: app, Source: self.row}, nil
+}
+
+func (app *StoreApp) GetVersion(name string) (*StoreAppVersion, error) {
+	version, ok := app.Version[name]
+	if !ok {
+		return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+	}
+	for count := 0; version.Ref != ""; count++ {
+		if count >= len(app.Version) {
+			return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+		}
+		version, ok = app.Version[version.Ref]
+		if !ok {
+			return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+		}
+	}
+	relPath, err := filepath.Rel(app.Source.Name, function.SlashPathToSystem(version.ComposeFile))
+	if err != nil || !filepath.IsLocal(relPath) || relPath == "." {
+		return nil, os.ErrPermission
+	}
+	template := store.VersionTemplate{StoreAppVersionItem: version, VersionName: name}
+	template.SetSourceEnvironment(app.Source.Setting.Type, app.Name)
+	return &StoreAppVersion{App: app, VersionTemplate: template}, nil
+}
 
 type StoreLogoFileSystem struct {
 	fs.FS
@@ -54,196 +107,4 @@ func (self StoreLogoFileSystem) Open(name string) (fs.File, error) {
 		return nil, fs.ErrNotExist
 	}
 	return root.Open(name)
-}
-
-type Store struct {
-}
-
-type StoreAppComposeOption struct {
-	accessor.StoreAppInstallDetail
-	TaskName    string
-	Username    string
-	Environment []types.EnvItem
-}
-
-type ComposeDetail struct {
-	Detail      *entity.Compose
-	Yaml        [2]string
-	ComposeFile string
-	SourceDir   string
-}
-
-func (self Store) GetAppComposeDetail(storeRow *entity.Store, option StoreAppComposeOption) (_ *ComposeDetail, err error) {
-	source, err := store.New(storeRow, filepath.Join(storage.Local{}.GetStorePath(), ".temp"))
-	if err != nil {
-		return nil, err
-	}
-	if err = source.PreInstall(option.StoreAppInstallDetail); err != nil {
-		return nil, err
-	}
-	app, version, err := store.GetApp(storeRow, option.StoreAppInstallDetail)
-	if err != nil {
-		return nil, err
-	}
-	composePath, _ := filepath.Rel(storeRow.Name, function.SlashPathToSystem(version.ComposeFile))
-	detail := &ComposeDetail{
-		Detail: &entity.Compose{
-			Title:   app.Title,
-			Setting: &accessor.ComposeSettingOption{Type: accessor.ComposeTypeStore},
-		},
-		ComposeFile: filepath.Base(composePath),
-		SourceDir:   filepath.Join(storage.Local{}.GetStorePath(), storeRow.Name, filepath.Dir(composePath)),
-	}
-	if len(version.Script) > 0 {
-		detail.Detail.Setting.Script = &compose.Script{
-			Init:      function.PathSeparatorToSlash(version.Script["init.sh"]),
-			Install:   function.PathSeparatorToSlash(version.Script["install.sh"]),
-			Upgrade:   function.PathSeparatorToSlash(version.Script["upgrade.sh"]),
-			Uninstall: function.PathSeparatorToSlash(version.Script["uninstall.sh"]),
-		}
-	}
-	storeRoot, err := os.OpenRoot(storage.Local{}.GetStorePath())
-	if err != nil {
-		return nil, err
-	}
-	defer storeRoot.Close()
-	root, err := storeRoot.OpenRoot(storeRow.Name)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	appRoot, err := root.OpenRoot(filepath.Dir(composePath))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = appRoot.Close() }()
-	for index, name := range []string{detail.ComposeFile, define.ComposeProjectDeployOverrideFileName} {
-		info, err := appRoot.Stat(name)
-		if index == 1 && errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, os.ErrPermission
-		}
-		content, err := appRoot.ReadFile(name)
-		if err != nil {
-			return nil, err
-		}
-		if index == 0 && len(content) == 0 {
-			return nil, fmt.Errorf("store app %q version %q: empty compose YAML", option.AppName, option.Version)
-		}
-		detail.Yaml[index] = string(content)
-	}
-
-	environment := append(make([]types.EnvItem, 0, len(option.Environment)), option.Environment...)
-	// 提交时以界面中的变量为准，只有读取初值时才补充商店默认值和 .env。
-	if option.Environment == nil {
-		environment = append(environment, version.Environment...)
-	}
-	for index, item := range environment {
-		if item.Rule != nil {
-			rule := *item.Rule
-			item.Rule = &rule
-		}
-		environment[index] = item
-	}
-	detail.Detail.Setting.Environment = make([]types.EnvItem, 0, len(environment))
-	envIndexMap := make(map[string]int, len(environment))
-	for _, item := range environment {
-		if index, ok := envIndexMap[item.Name]; ok {
-			detail.Detail.Setting.Environment[index] = item
-		} else {
-			envIndexMap[item.Name] = len(detail.Detail.Setting.Environment)
-			detail.Detail.Setting.Environment = append(detail.Detail.Setting.Environment, item)
-		}
-	}
-	if option.Environment == nil {
-		info, err := appRoot.Stat(define.ComposeDefaultEnvFileName)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
-		if err == nil {
-			if !info.Mode().IsRegular() {
-				return nil, os.ErrPermission
-			}
-			content, err := appRoot.ReadFile(define.ComposeDefaultEnvFileName)
-			if err != nil {
-				return nil, err
-			}
-			fileEnv, err := dotenv.UnmarshalWithLookup(string(content), nil)
-			if err != nil {
-				return nil, fmt.Errorf("parse store app .env: %w", err)
-			}
-			envNameList := make([]string, 0, len(fileEnv))
-			for name := range fileEnv {
-				envNameList = append(envNameList, name)
-			}
-			sort.Strings(envNameList)
-			for _, name := range envNameList {
-				if index, ok := envIndexMap[name]; ok {
-					detail.Detail.Setting.Environment[index].Value = fileEnv[name]
-				} else {
-					detail.Detail.Setting.Environment = append(detail.Detail.Setting.Environment, types.EnvItem{
-						Name: name, Value: fileEnv[name],
-						Rule: &types.EnvValueRule{Kind: types.EnvValueRuleInEnvFile},
-					})
-				}
-			}
-		}
-	}
-	valueReplaceTable := function.NewReplacerTable(compose.ValueReplaceTable...)
-	valueReplaceTable = append(valueReplaceTable, func(value *string) {
-		*value = function.StringReplaceAll(*value, compose.PlaceholderAppName, app.Name)
-		*value = function.StringReplaceAll(*value, compose.PlaceholderAppVersion, option.Version)
-		*value = function.StringReplaceAll(*value, compose.PlaceholderCurrentUsername, option.Username)
-	})
-	detail.Detail.Name = option.TaskName
-	function.Placeholder(&detail.Detail.Name, valueReplaceTable...)
-	if option.Environment != nil {
-		valueReplaceTable = nil
-	}
-	valueReplaceTable = append(valueReplaceTable, func(value *string) {
-		if detail.Detail.Name != "" {
-			*value = function.StringReplaceAll(*value, compose.PlaceholderAppTaskName, detail.Detail.Name)
-		}
-	})
-	for index, item := range detail.Detail.Setting.Environment {
-		if option.Environment == nil {
-			if strings.Contains(item.Value, compose.PlaceholderXkStoragePath) && item.Rule == nil {
-				item.Rule = &types.EnvValueRule{}
-			}
-			function.Placeholder(&item, compose.EnvItemReplaceTable...)
-		}
-		function.Placeholder(&item.Value, valueReplaceTable...)
-		detail.Detail.Setting.Environment[index] = item
-	}
-	return detail, nil
-}
-
-func (self Store) InstallApp(dockerSdk *docker.Client, storeType string, detail *ComposeDetail, targetPath string) error {
-	if name, ok := map[string]string{
-		define.StoreTypeOnePanel:      define.StoreTypeOnePanelNetwork,
-		define.StoreTypeOnePanelLocal: define.StoreTypeOnePanelNetwork,
-		define.StoreTypeBaoTa:         define.StoreTypeBaoTaNetwork,
-	}[storeType]; ok {
-		if _, err := dockerSdk.Client.NetworkInspect(dockerSdk.Ctx, name, network.InspectOptions{}); err != nil {
-			if errdefs.IsNotFound(err) {
-				_, err = dockerSdk.Client.NetworkCreate(dockerSdk.Ctx, name, network.CreateOptions{})
-			}
-			if err != nil {
-				return err
-			}
-		}
-	}
-	if err := os.MkdirAll(targetPath, os.ModePerm); err != nil {
-		return err
-	}
-	envLineList := make([]string, 0, len(detail.Detail.Setting.Environment))
-	for _, item := range detail.Detail.Setting.Environment {
-		envLineList = append(envLineList, fmt.Sprintf("%s=%s", item.Name, strconv.Quote(strings.ReplaceAll(item.Value, "$", "$$"))))
-	}
-	return os.WriteFile(filepath.Join(targetPath, define.ComposeDefaultEnvFileName), []byte(strings.Join(envLineList, "\n")), 0o600)
 }

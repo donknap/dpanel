@@ -18,5 +18,11 @@ type StoreSource interface {
 	Check(ctx context.Context) (string, error)
 	Sync(ctx context.Context, sourceURL string) ([]accessor.StoreAppDetail, error)
 	GetList() ([]accessor.StoreAppDetail, error)
-	PreInstall(detail accessor.StoreAppInstallDetail) error
+	PreInstall(appName string, version *VersionTemplate) error
+}
+
+// VersionTemplate 保留选择的版本名，即使模板内容来自 Ref 指向的版本。
+type VersionTemplate struct {
+	accessor.StoreAppVersionItem
+	VersionName string
 }

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -69,6 +70,8 @@ type CopyDirOption struct {
 	Truncate bool
 	// 使用源目录内以 / 分隔的精确相对路径，不匹配子目录中的同名文件。
 	ExcludeFileList []string
+	// IgnoreEntryList 跳过源目录中的一级入口（文件或整个子树）。
+	IgnoreEntryList []string
 }
 
 // CopyDir 返回根目录以下本次新建的路径，失败时也返回，供调用方按逆序精确清理。
@@ -108,6 +111,12 @@ func CopyDir(targetPath, sourcePath string, option CopyDirOption) ([]string, err
 			return err
 		}
 		if name == "." {
+			return nil
+		}
+		if !strings.Contains(name, "/") && slices.ContainsFunc(option.IgnoreEntryList, func(entryName string) bool { return strings.EqualFold(entryName, name) }) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
 			return nil
 		}
 		info, err := entry.Info()

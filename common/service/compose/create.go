@@ -14,6 +14,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/paths"
+	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/storage"
@@ -97,29 +98,13 @@ func NewCompose(ctx context.Context, dockerSdk *docker.Client, options *cli.Proj
 	if err != nil {
 		return nil, warning, err
 	}
-	serviceFileMap := make(map[string]any)
-	if serviceMap, ok := model["services"].(map[string]any); ok {
-		for serviceName, value := range serviceMap {
-			service, ok := value.(map[string]any)
-			if !ok {
-				return nil, warning, fmt.Errorf("invalid compose service %q", serviceName)
-			}
-			fileMap := make(map[string]any)
-			for _, fieldName := range []string{"env_file", "label_file"} {
-				if fieldValue, ok := service[fieldName]; ok {
-					fileMap[fieldName] = fieldValue
-				}
-			}
-			serviceFileMap[serviceName] = fileMap
-		}
-	}
-	if err := paths.ResolveRelativePaths(map[string]any{"services": serviceFileMap}, configDetails.WorkingDir, nil); err != nil {
+	// 首次同步前服务依赖文件可能尚未就绪，先用已合并、插值的配置构建基础项目。
+	project := &types.Project{WorkingDir: workingDir, Environment: configDetails.Environment}
+	// Transform 和 ModelToProject 都会改写嵌套字段，保留原模型供完整校验和失败后重试。
+	if err = loader.Transform(function.MapClone(model), project); err != nil {
 		return nil, warning, err
 	}
-	project, err := loader.ModelToProject(model, loadOptions, *configDetails)
-	if err != nil {
-		return nil, warning, err
-	}
+	project.Name = options.Name
 	for _, configFile := range configDetails.ConfigFiles {
 		project.ComposeFiles = append(project.ComposeFiles, configFile.Filename)
 	}
@@ -142,10 +127,49 @@ func NewCompose(ctx context.Context, dockerSdk *docker.Client, options *cli.Proj
 
 	wrapper = &Task{
 		dockerSdk:    dockerSdk,
+		model:        model,
+		loadOption:   loadOptions,
 		Name:         project.Name,
 		Project:      project,
 		ComposeFiles: project.ComposeFiles,
 		WorkingDir:   project.WorkingDir,
 	}
 	return wrapper, warning, nil
+}
+
+// Validate 按 Compose 规则加载服务依赖，全部成功后才替换基础项目。
+func (self *Task) Validate() error {
+	if self.model == nil || self.loadOption == nil || self.Project == nil {
+		return errors.New("compose project is not loaded")
+	}
+	model := function.MapClone(self.model)
+	configDetails := types.ConfigDetails{WorkingDir: self.Project.WorkingDir, Environment: self.Project.Environment}
+	// 只展开依赖文件路径，保留相对 bind 源供挂载检查和目录同步使用。
+	serviceFileMap := make(map[string]any)
+	if serviceMap, ok := model["services"].(map[string]any); ok {
+		for serviceName, value := range serviceMap {
+			service, ok := value.(map[string]any)
+			if !ok {
+				return fmt.Errorf("invalid compose service %q", serviceName)
+			}
+			fileMap := make(map[string]any)
+			for _, fieldName := range []string{"env_file", "label_file"} {
+				if fieldValue, ok := service[fieldName]; ok {
+					fileMap[fieldName] = fieldValue
+				}
+			}
+			serviceFileMap[serviceName] = fileMap
+		}
+	}
+	if err := paths.ResolveRelativePaths(map[string]any{"services": serviceFileMap}, configDetails.WorkingDir, nil); err != nil {
+		return err
+	}
+	project, err := loader.ModelToProject(model, self.loadOption, configDetails)
+	if err != nil {
+		return err
+	}
+	project.ComposeFiles = self.ComposeFiles
+	self.Project = project
+	self.Name = project.Name
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	applicationlogic "github.com/donknap/dpanel/app/application/logic"
 	"github.com/donknap/dpanel/app/common/logic"
 	storelogic "github.com/donknap/dpanel/app/common/logic/store"
 	"github.com/donknap/dpanel/common/accessor"
@@ -401,68 +403,59 @@ func (self Store) Deploy(http *gin.Context) {
 		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
 		return
 	}
-	storeRow, err := dao.Store.Where(dao.Store.ID.Eq(params.StoreId)).First()
+	shop, err := (logic.Store{}).NewByID(params.StoreId)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	composeFile, _, err := composeRow.Setting.GetUriPath(composeRow.Name)
+	targetDir, _, err := applicationlogic.ComposeDir{}.GetTaskPath(composeRow)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	composeUri := function.PathSeparatorToSlash(composeRow.Setting.Uri[0])
+	if path.Dir(composeUri) != function.SafeFileName(composeRow.Name) {
+		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
 		return
 	}
 	// 已保存的空变量列表也是用户输入，不再补商店默认值。
 	if composeRow.Setting.Environment == nil {
 		composeRow.Setting.Environment = make([]types.EnvItem, 0)
 	}
-	detail, err := (logic.Store{}).GetAppComposeDetail(storeRow, logic.StoreAppComposeOption{
-		StoreAppInstallDetail: params.StoreAppInstallDetail,
-		TaskName:              composeRow.Name,
-		Environment:           composeRow.Setting.Environment,
-	})
+	app, err := shop.GetApp(params.AppName)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	envFilePath := filepath.Join(filepath.Dir(composeFile), define.ComposeDefaultEnvFileName)
+	version, err := app.GetVersion(params.Version)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	task, err := logic.NewStoreTask(version, logic.StoreTaskOption{ReadComposeDetail: true, TaskName: composeRow.Name, Environment: composeRow.Setting.Environment})
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	envFilePath := filepath.Join(targetDir, define.ComposeDefaultEnvFileName)
 	envFileInfo, err := os.Lstat(envFilePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	var envContent []byte
-	if envFileInfo != nil {
-		if !envFileInfo.Mode().IsRegular() {
-			self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
-			return
-		}
-		envContent, err = os.ReadFile(envFilePath)
-		if err != nil {
-			self.JsonResponseWithError(http, err, 500)
-			return
-		}
-	}
-	err = (logic.Store{}).InstallApp(dockerSdk, storeRow.Setting.Type, detail, filepath.Dir(composeFile))
-	defer func() {
-		if err != nil {
-			if envFileInfo == nil {
-				if removeErr := os.Remove(envFilePath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-					err = errors.Join(err, removeErr)
-				}
-			} else {
-				err = errors.Join(err, os.WriteFile(envFilePath, envContent, envFileInfo.Mode().Perm()))
-			}
-			self.JsonResponseWithError(http, err, 500)
-		}
-	}()
-	if err != nil {
+	if envFileInfo != nil && !envFileInfo.Mode().IsRegular() {
+		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
 		return
 	}
-	composeRow.Setting.Environment = detail.Detail.Setting.Environment
+	if err := task.Install(dockerSdk, targetDir); err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	composeRow.Setting.Environment = task.ComposeDetail.Setting.Environment
 	if script := composeRow.Setting.Script; script == nil {
-		composeRow.Setting.Script = detail.Detail.Setting.Script
+		composeRow.Setting.Script = task.ComposeDetail.Setting.Script
 	} else {
-		template := detail.Detail.Setting.Script
+		template := task.ComposeDetail.Setting.Script
 		if template == nil {
 			template = &compose.Script{}
 		}
@@ -471,20 +464,16 @@ func (self Store) Deploy(http *gin.Context) {
 		script.Upgrade = template.Upgrade
 		script.Uninstall = template.Uninstall
 	}
-	composeRow.Setting.Store = &accessor.ComposeStoreOption{
-		Type:       storeRow.Setting.Type,
-		Name:       storeRow.Name,
-		Url:        storeRow.Setting.Url,
-		AppName:    params.AppName,
-		AppVersion: params.Version,
-	}
-	fileInfo, err := os.Stat(composeFile)
+	composeRow.Setting.Store = task.ComposeDetail.Setting.Store
+	fileInfo, err := os.Stat(filepath.Join(targetDir, path.Base(composeUri)))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		self.JsonResponseWithError(http, err, 500)
 		return
 	}
 	composeRow.Setting.Dangling = errors.Is(err, os.ErrNotExist) || fileInfo.Size() == 0
 	composeRow.Setting.UpdatedAt = time.Now().Local().Format(time.DateTime)
 	if err = dao.Compose.Save(composeRow); err != nil {
+		self.JsonResponseWithError(http, err, 500)
 		return
 	}
 	self.JsonSuccessResponse(http)
@@ -495,7 +484,7 @@ func (self Store) GetAppDetail(http *gin.Context) {
 	if !self.Validate(http, &params) {
 		return
 	}
-	storeRow, err := dao.Store.Where(dao.Store.ID.Eq(params.StoreId)).First()
+	shop, err := (logic.Store{}).NewByID(params.StoreId)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			err = function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
@@ -505,10 +494,17 @@ func (self Store) GetAppDetail(http *gin.Context) {
 	}
 	data, _ := http.Get("userInfo")
 	userInfo, _ := data.(logic.UserInfo)
-	detail, err := (logic.Store{}).GetAppComposeDetail(storeRow, logic.StoreAppComposeOption{
-		StoreAppInstallDetail: params,
-		Username:              userInfo.Username,
-	})
+	app, err := shop.GetApp(params.AppName)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	version, err := app.GetVersion(params.Version)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	task, err := logic.NewStoreTask(version, logic.StoreTaskOption{ReadComposeDetail: true, Username: userInfo.Username})
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
@@ -517,15 +513,15 @@ func (self Store) GetAppDetail(http *gin.Context) {
 		"detail": gin.H{
 			"id":    0,
 			"name":  "",
-			"title": detail.Detail.Title,
+			"title": task.ComposeDetail.Title,
 			"setting": gin.H{
 				"type":        accessor.ComposeTypeStore,
-				"environment": detail.Detail.Setting.Environment,
+				"environment": task.ComposeDetail.Setting.Environment,
 				"remoteUrl":   "",
 				"dangling":    false,
 			},
 		},
-		"yaml":          detail.Yaml,
+		"yaml":          task.Yaml,
 		"error":         "",
 		"project":       gin.H{},
 		"containerList": []any{},

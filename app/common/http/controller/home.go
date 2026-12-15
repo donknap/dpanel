@@ -637,7 +637,7 @@ func (self Home) Info(http *gin.Context) {
 			"public": public,
 		},
 	}
-	_, hostDir := (applicationlogic.Compose{}).ComposeDir(dockerEnv.GetComposeEnvName())
+	_, hostDir := applicationlogic.ComposeDir{}.GetRootPath(dockerEnv.GetComposeEnvName())
 	result["composeHostPath"] = hostDir
 	if runtime.GOOS == "windows" {
 		wslList := make([]string, 0)

@@ -288,18 +288,15 @@ func baoTaEnvironment(environment []types.EnvItem) []types.EnvItem {
 	return result
 }
 
-func (self BaoTa) PreInstall(detail accessor.StoreAppInstallDetail) error {
-	app, version, err := GetApp(self.row, detail)
-	if err != nil {
-		return err
-	}
+func (self BaoTa) PreInstall(appName string, version *VersionTemplate) error {
+	var err error
 	mirrorList := make([]string, 0, len(self.row.Setting.Mirror))
 	for _, mirror := range self.row.Setting.Mirror {
 		mirrorURL, err := url.Parse(mirror)
 		if err != nil {
 			return err
 		}
-		mirrorList = append(mirrorList, mirrorURL.JoinPath("templates", app.Name+".zip").String())
+		mirrorList = append(mirrorList, mirrorURL.JoinPath("templates", appName+".zip").String())
 	}
 	targetPath := filepath.Join(storage.Local{}.GetStorePath(), filepath.Dir(function.SlashPathToSystem(version.ComposeFile)))
 	if filepath.Clean(targetPath) == filepath.Clean(self.path) {
@@ -322,11 +319,24 @@ func (self BaoTa) PreInstall(detail accessor.StoreAppInstallDetail) error {
 			}
 		}
 	}()
+	workspace, err := (storage.Local{}).CreateTempDir("")
+	if err != nil {
+		return err
+	}
+	syncService, err := sourcesync.New(workspace)
+	if err != nil {
+		return errors.Join(err, os.Remove(workspace))
+	}
+	defer func() {
+		if err := syncService.Close(); err != nil {
+			slog.Warn("remove store sync workspace", "error", err)
+		}
+	}()
 	ctx := context.Background()
 	sourceList := append(mirrorList, version.Download)
 	for index, address := range sourceList {
 		stagePath := filepath.Join(stageRoot, fmt.Sprint(index))
-		err = sourcesync.ByZip(ctx, address, stagePath, stageRoot, sourcesync.ZipOption{Root: app.Name, StripRoot: true})
+		err = syncService.ByZip(ctx, address, stagePath, sourcesync.ZipOption{Root: appName, StripRoot: true})
 		if err == nil {
 			var root *os.Root
 			root, err = os.OpenRoot(stagePath)
@@ -335,7 +345,7 @@ func (self BaoTa) PreInstall(detail accessor.StoreAppInstallDetail) error {
 				info, err = root.Stat(filepath.Base(version.ComposeFile))
 				_ = root.Close()
 				if err == nil && (!info.Mode().IsRegular() || info.Size() == 0) {
-					err = fmt.Errorf("store app %q version %q: empty or invalid compose YAML", detail.AppName, detail.Version)
+					err = fmt.Errorf("store app %q version %q: empty or invalid compose YAML", appName, version.VersionName)
 				}
 			}
 		}

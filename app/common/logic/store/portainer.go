@@ -54,6 +54,6 @@ func (self Portainer) GetList() ([]accessor.StoreAppDetail, error) {
 	return nil, ErrUnsupported
 }
 
-func (self Portainer) PreInstall(detail accessor.StoreAppInstallDetail) error {
+func (self Portainer) PreInstall(appName string, version *VersionTemplate) error {
 	return ErrUnsupported
 }

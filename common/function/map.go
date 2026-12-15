@@ -2,6 +2,8 @@ package function
 
 import (
 	"cmp"
+	"maps"
+	"slices"
 	"sort"
 )
 
@@ -67,4 +69,24 @@ func PluckMapWithKeys[K cmp.Ordered, U interface{}](v map[K]U, keys []K) map[K]U
 	return PluckMapWalk(v, func(key K, value U) bool {
 		return InArray(keys, key)
 	})
+}
+
+// MapClone 递归复制 map[string]any 和 []any，其他类型原样返回。
+func MapClone[T any](value T) T {
+	switch item := any(value).(type) {
+	case map[string]any:
+		result := maps.Clone(item)
+		for key, child := range result {
+			result[key] = MapClone(child)
+		}
+		return any(result).(T)
+	case []any:
+		result := slices.Clone(item)
+		for index, child := range result {
+			result[index] = MapClone(child)
+		}
+		return any(result).(T)
+	default:
+		return value
+	}
 }

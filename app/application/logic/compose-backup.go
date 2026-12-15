@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"time"
 
@@ -57,10 +58,12 @@ func GetComposeBackup(id string, composeRow *entity.Compose) (*ComposeBackup, er
 	if backup.composeRow.ID != composeRow.ID || backup.composeRow.Name != composeRow.Name || backup.composeRow.Setting.DockerEnvName != composeRow.Setting.DockerEnvName {
 		return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
 	}
-	composeFile, overrideFile, err := composeRow.Setting.GetUriPath(composeRow.Name)
+	storageDir, _, err := ComposeDir{}.GetTaskPath(composeRow)
 	if err != nil {
 		return nil, err
 	}
+	composeFile := filepath.Join(storageDir, path.Base(function.PathSeparatorToSlash(composeRow.Setting.Uri[0])))
+	overrideFile := filepath.Join(storageDir, composeRow.Setting.GetOverrideFileName(composeRow.Name))
 	if backup.fileList[1].Path != composeFile || backup.fileList[2].Path != overrideFile {
 		return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
 	}
@@ -68,19 +71,12 @@ func GetComposeBackup(id string, composeRow *entity.Compose) (*ComposeBackup, er
 	return backup, nil
 }
 
-func (self *ComposeBackup) Backup() error {
-	composeFile, overrideFile, err := self.composeRow.Setting.GetUriPath(self.composeRow.Name)
-	if err != nil {
-		return err
-	}
-	fileList := []string{
-		filepath.Join(filepath.Dir(composeFile), define.ComposeDefaultEnvFileName),
-		composeFile,
-		overrideFile,
-	}
+func (self *ComposeBackup) Backup(envFile, composeFile, overrideFile string) error {
+	fileList := []string{envFile, composeFile, overrideFile}
 	backupList := make([]composeFileBackup, 0, len(fileList))
 	for _, filePath := range fileList {
 		item := composeFileBackup{Path: filePath}
+		var err error
 		item.FileInfo, err = os.Lstat(filePath)
 		if errors.Is(err, os.ErrNotExist) {
 			backupList = append(backupList, item)

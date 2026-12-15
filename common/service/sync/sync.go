@@ -22,9 +22,51 @@ import (
 	"github.com/donknap/dpanel/common/service/oci"
 )
 
-func ByGit(ctx context.Context, source, targetPath, tempPath string, option GitOption) (err error) {
-	if source == "" || targetPath == "" || tempPath == "" {
-		return fmt.Errorf("source, target path and temporary path are required")
+type Sync struct {
+	root *os.Root
+}
+
+// New 接管调用方为本次同步创建的独立空目录，不能传入公共临时目录或业务发布目录。
+func New(workspace string) (*Sync, error) {
+	if workspace == "" {
+		return nil, os.ErrInvalid
+	}
+	workspace, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(workspace)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, os.ErrPermission
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	entryList, err := fs.ReadDir(root.FS(), ".")
+	if err == nil && len(entryList) > 0 {
+		err = fmt.Errorf("sync workspace is not empty: %s", workspace)
+	}
+	if err != nil {
+		return nil, errors.Join(err, root.Close())
+	}
+	return &Sync{root: root}, nil
+}
+
+func (self *Sync) Close() error {
+	entryList, err := fs.ReadDir(self.root.FS(), ".")
+	for _, entry := range entryList {
+		err = errors.Join(err, self.root.RemoveAll(entry.Name()))
+	}
+	return errors.Join(err, self.root.Close(), os.Remove(self.root.Name()))
+}
+
+func (self *Sync) ByGit(ctx context.Context, source, targetPath string, option GitOption) (err error) {
+	if source == "" || targetPath == "" {
+		return fmt.Errorf("source and target path are required")
 	}
 	if _, err := exec2.LookPath("git"); err != nil {
 		return fmt.Errorf("find git executable: %w", err)
@@ -42,15 +84,12 @@ func ByGit(ctx context.Context, source, targetPath, tempPath string, option GitO
 	}
 
 	// 下载完成后才覆盖目标，避免下载失败破坏已有内容。
-	if err = os.MkdirAll(tempPath, 0700); err != nil {
-		return err
-	}
-	downloadPath, err := os.MkdirTemp(tempPath, "git-*")
+	downloadPath, err := os.MkdirTemp(self.root.Name(), "git-*")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		err = errors.Join(err, os.RemoveAll(downloadPath))
+		err = errors.Join(err, self.root.RemoveAll(filepath.Base(downloadPath)))
 	}()
 
 	slog.Debug("sync git download", "path", downloadPath)
@@ -107,25 +146,21 @@ func ByGit(ctx context.Context, source, targetPath, tempPath string, option GitO
 			return err
 		}
 	}
-	_, err = function.CopyDir(targetPath, downloadPath, function.CopyDirOption{Truncate: true})
-	return err
+	return self.ByDir(ctx, downloadPath, targetPath, option.DirOption)
 }
 
 // ByZip 同步远程 zip
 // Root 只筛选归档内目录，解压时保留该目录前缀。
-func ByZip(ctx context.Context, source, targetPath, tempPath string, option ZipOption) (err error) {
-	if source == "" || targetPath == "" || tempPath == "" {
-		return fmt.Errorf("source, target path and temporary path are required")
+func (self *Sync) ByZip(ctx context.Context, source, targetPath string, option ZipOption) (err error) {
+	if source == "" || targetPath == "" {
+		return fmt.Errorf("source and target path are required")
 	}
-	if err = os.MkdirAll(tempPath, 0700); err != nil {
-		return err
-	}
-	zipTempFile, err := os.CreateTemp(tempPath, "zip-*.zip")
+	zipTempFile, err := os.CreateTemp(self.root.Name(), "zip-*.zip")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		err = errors.Join(err, os.Remove(zipTempFile.Name()))
+		err = errors.Join(err, self.root.Remove(filepath.Base(zipTempFile.Name())))
 	}()
 
 	if err = zipTempFile.Close(); err != nil {
@@ -141,10 +176,12 @@ func ByZip(ctx context.Context, source, targetPath, tempPath string, option ZipO
 	defer func() {
 		_ = zipArchive.Close()
 	}()
-	if err = os.MkdirAll(targetPath, os.ModePerm); err != nil {
+	stage, err := os.MkdirTemp(self.root.Name(), "unpack-*")
+	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(targetPath)
+	defer func() { err = errors.Join(err, self.root.RemoveAll(filepath.Base(stage))) }()
+	root, err := self.root.OpenRoot(filepath.Base(stage))
 	if err != nil {
 		return err
 	}
@@ -200,25 +237,22 @@ func ByZip(ctx context.Context, source, targetPath, tempPath string, option ZipO
 			return err
 		}
 	}
-	return nil
+	return self.ByDir(ctx, stage, targetPath, option.DirOption)
 }
 
-func ByOci(ctx context.Context, source, targetPath, tempPath string, option OciOption) (err error) {
-	if source == "" || targetPath == "" || tempPath == "" {
-		return fmt.Errorf("source, target path and temporary path are required")
+func (self *Sync) ByOci(ctx context.Context, source, targetPath string, option OciOption) (err error) {
+	if source == "" || targetPath == "" {
+		return fmt.Errorf("source and target path are required")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if err = os.MkdirAll(tempPath, 0700); err != nil {
-		return err
-	}
-	archiveFile, err := os.CreateTemp(tempPath, "oci-*.tar")
+	archiveFile, err := os.CreateTemp(self.root.Name(), "oci-*.tar")
 	if err != nil {
 		return err
 	}
 	archivePath := archiveFile.Name()
 	defer func() {
-		err = errors.Join(err, os.Remove(archivePath))
+		err = errors.Join(err, self.root.Remove(filepath.Base(archivePath)))
 	}()
 	if err = archiveFile.Close(); err != nil {
 		return err
@@ -241,10 +275,12 @@ func ByOci(ctx context.Context, source, targetPath, tempPath string, option OciO
 		return err
 	}
 	defer archiveFile.Close()
-	if err = os.MkdirAll(targetPath, 0700); err != nil {
+	stage, err := os.MkdirTemp(self.root.Name(), "unpack-*")
+	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(targetPath)
+	defer func() { err = errors.Join(err, self.root.RemoveAll(filepath.Base(stage))) }()
+	root, err := self.root.OpenRoot(filepath.Base(stage))
 	if err != nil {
 		return err
 	}
@@ -256,7 +292,7 @@ func ByOci(ctx context.Context, source, targetPath, tempPath string, option OciO
 		}
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return self.ByDir(ctx, stage, targetPath, option.DirOption)
 		}
 		if err != nil {
 			return err

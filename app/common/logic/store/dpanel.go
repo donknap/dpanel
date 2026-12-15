@@ -80,13 +80,26 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 			}
 		}
 	}()
+	workspace, err := (storage.Local{}).CreateTempDir("")
+	if err != nil {
+		return nil, err
+	}
+	syncService, err := sourcesync.New(workspace)
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(workspace))
+	}
+	defer func() {
+		if err := syncService.Close(); err != nil {
+			slog.Warn("remove store sync workspace", "error", err)
+		}
+	}()
 	stagePath := filepath.Join(stageRoot, storeRow.Name)
 	if sourcesync.IsGit(sourceURL) {
-		err = sourcesync.ByGit(ctx, sourceURL, stagePath, stageRoot, sourcesync.GitOption{
+		err = syncService.ByGit(ctx, sourceURL, stagePath, sourcesync.GitOption{
 			MaxBytes: 100 << 20,
 		})
 	} else if sourceURL == define.StoreSystemPluginZipURL {
-		err = sourcesync.ByZip(ctx, sourceURL, stagePath, stageRoot, sourcesync.ZipOption{})
+		err = syncService.ByZip(ctx, sourceURL, stagePath, sourcesync.ZipOption{})
 	} else if sourcesync.IsOci(sourceURL) {
 		// 镜像来源标签指向代码仓库，不是同步用的克隆或归档地址。
 		repositoryURL, _, _ := strings.Cut(storeRow.Setting.Url, "#")
@@ -94,7 +107,7 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 		if storeRow.Setting.Url == define.StoreSystemPluginZipURL {
 			repositoryURL = define.StoreSystemPluginRepositoryURL
 		}
-		err = sourcesync.ByOci(ctx, sourceURL, stagePath, stageRoot, sourcesync.OciOption{
+		err = syncService.ByOci(ctx, sourceURL, stagePath, sourcesync.OciOption{
 			Platform:     v1.Platform{OS: "linux", Architecture: "amd64"},
 			DockerClient: self.dockerClient,
 			ExpectedLabels: map[string]string{

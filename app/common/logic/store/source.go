@@ -171,50 +171,7 @@ func (self source) saveList(appList []accessor.StoreAppDetail) error {
 	return dao.Store.Save(self.row)
 }
 
-// GetApp 统一处理版本引用和来源默认值，也兼容尚未重新同步的既有应用索引。
-func GetApp(storeRow *entity.Store, detail accessor.StoreAppInstallDetail) (accessor.StoreAppDetail, accessor.StoreAppVersionItem, error) {
-	var app accessor.StoreAppDetail
-	var version accessor.StoreAppVersionItem
-	if storeRow == nil || storeRow.Setting == nil || storeRow.ID != detail.StoreId || !function.IsSafeString(storeRow.Name, function.StringRuleName) || !function.IsSafeString(detail.AppName, function.StringRuleName) {
-		return app, version, os.ErrPermission
-	}
-	app, _, ok := function.PluckArrayItemWalk(storeRow.Setting.Apps, func(item accessor.StoreAppDetail) bool {
-		return item.Name == detail.AppName
-	})
-	if !ok {
-		return app, version, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
-	}
-	version, ok = app.Version[detail.Version]
-	if !ok {
-		return app, version, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
-	}
-	for count := 0; version.Ref != ""; count++ {
-		if count >= len(app.Version) {
-			return app, version, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
-		}
-		version, ok = app.Version[version.Ref]
-		if !ok {
-			return app, version, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
-		}
-	}
-	relPath, err := filepath.Rel(storeRow.Name, function.SlashPathToSystem(version.ComposeFile))
-	if err != nil || !filepath.IsLocal(relPath) || relPath == "." {
-		return app, version, os.ErrPermission
-	}
-	switch storeRow.Setting.Type {
-	case define.StoreTypeOnePanel, define.StoreTypeOnePanelLocal:
-		version.Environment = onePanelEnvironment(app.Name, version.Environment)
-	case define.StoreTypeBaoTa:
-		version.Environment = baoTaEnvironment(version.Environment)
-	}
-	return app, version, nil
-}
-
-func (self source) PreInstall(detail accessor.StoreAppInstallDetail) error {
-	_, version, err := GetApp(self.row, detail)
-	if err != nil {
-		return err
-	}
+func (self source) PreInstall(appName string, version *VersionTemplate) error {
 	root, err := os.OpenRoot(storage.Local{}.GetStorePath())
 	if err != nil {
 		return err
@@ -230,7 +187,17 @@ func (self source) PreInstall(detail accessor.StoreAppInstallDetail) error {
 		return err
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 {
-		return fmt.Errorf("store app %q version %q: empty or invalid compose YAML", detail.AppName, detail.Version)
+		return fmt.Errorf("store app %q version %q: empty or invalid compose YAML", appName, version.VersionName)
 	}
 	return nil
+}
+
+// 旧索引可能尚未包含来源默认变量，读取时也按来源规则整理。
+func (version *VersionTemplate) SetSourceEnvironment(sourceType, appName string) {
+	switch sourceType {
+	case define.StoreTypeOnePanel, define.StoreTypeOnePanelLocal:
+		version.Environment = onePanelEnvironment(appName, version.Environment)
+	case define.StoreTypeBaoTa:
+		version.Environment = baoTaEnvironment(version.Environment)
+	}
 }

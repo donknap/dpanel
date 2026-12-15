@@ -16,21 +16,14 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/dotenv"
-	"github.com/compose-spec/compose-go/v2/paths"
-	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/docker/docker/api/types/container"
-	commonlogic "github.com/donknap/dpanel/app/common/logic"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
-	"github.com/donknap/dpanel/common/service/agent/factor"
 	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker"
 	types2 "github.com/donknap/dpanel/common/service/docker/types"
-	serviceafs "github.com/donknap/dpanel/common/service/fs/afs"
-	"github.com/donknap/dpanel/common/service/fs/dockerfs"
-	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
 	"gorm.io/gorm"
 )
@@ -281,13 +274,13 @@ func (self Compose) FindPathTask(rootDir string) map[string]*entity.Compose {
 
 // Sync 同步当前挂载目录中的 compose
 func (self Compose) Sync(dockerEnvName string) error {
-	rootDir := storage.Local{}.GetComposePath(dockerEnvName)
+	rootDir, _ := ComposeDir{}.GetRootPath(dockerEnvName)
 	findComposeList := self.FindPathTask(rootDir)
 	if _, err := os.Stat(rootDir); err != nil {
 		return nil
 	}
 
-	// 循环任务，添加，清理任务
+	// 扫描不到配置不代表用户要删除任务。保留记录供重新同步或修复，由列表和详情按加载结果判断 dangling。
 	composeList, _ := dao.Compose.Find()
 	for _, dbComposeRow := range composeList {
 		if find, ok := findComposeList[dbComposeRow.Name]; ok && find.Setting.DockerEnvName == dbComposeRow.Setting.DockerEnvName {
@@ -296,18 +289,6 @@ func (self Compose) Sync(dockerEnvName string) error {
 				_ = dao.Compose.Save(dbComposeRow)
 			}
 			delete(findComposeList, dbComposeRow.Name)
-		} else if dbComposeRow.Setting.DockerEnvName == dockerEnvName && (dbComposeRow.Setting.Type != accessor.ComposeTypeOutPath || dbComposeRow.Setting.IsDelegate()) {
-			composeFile, _, err := dbComposeRow.Setting.GetUriPath(dbComposeRow.Name)
-			if err != nil {
-				return err
-			}
-			if _, err = os.Lstat(filepath.Dir(composeFile)); errors.Is(err, os.ErrNotExist) {
-				if _, err = dao.Compose.Where(dao.Compose.ID.Eq(dbComposeRow.ID)).Delete(); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
 		}
 	}
 	for _, running := range self.Ls() {
@@ -316,7 +297,7 @@ func (self Compose) Sync(dockerEnvName string) error {
 				delete(findComposeList, running.Name)
 				continue
 			}
-			composeFile := filepath.Join(rootDir, running.Name, path.Base(running.ConfigFileList[0]))
+			composeFile := function.SafePathJoin(rootDir, running.Name, path.Base(running.ConfigFileList[0]))
 			if fileInfo, err := os.Stat(composeFile); err != nil || !fileInfo.Mode().IsRegular() {
 				delete(findComposeList, running.Name)
 				continue
@@ -336,49 +317,46 @@ func (self Compose) Sync(dockerEnvName string) error {
 	return nil
 }
 
-func (self Compose) ComposeProjectOptionsFn(dbRow *entity.Compose) ([]cli.ProjectOptionsFn, error) {
-	if dbRow == nil || dbRow.Setting == nil || !function.IsSafeString(dbRow.Name, function.StringRuleName) {
-		return nil, errors.New("invalid compose task")
-	}
-	composeSetting := *dbRow.Setting
-	composeSetting.Uri = make([]string, len(dbRow.Setting.Uri))
-	for index, uri := range dbRow.Setting.Uri {
-		composeSetting.Uri[index] = function.PathSeparatorToSlash(uri)
-	}
-	composeFile, overrideFile, err := composeSetting.GetUriPath(dbRow.Name)
+func (self Compose) ComposeProjectOptionsFn(dbRow *entity.Compose) ([]cli.ProjectOptionsFn, string, error) {
+	storageDir, workingDir, err := ComposeDir{}.GetTaskPath(dbRow)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	composeSetting := dbRow.Setting
 	fileList := make([]string, 0, len(composeSetting.Uri)+1)
 	for index, uri := range composeSetting.Uri {
-		filePath := function.SlashPathToSystem(uri)
-		if composeSetting.Type != accessor.ComposeTypeOutPath || composeSetting.IsDelegate() {
-			filename := path.Base(uri)
-			if index > 0 && composeSetting.IsDelegate() && filename == fmt.Sprintf(define.ComposeProjectDeployOverrideOutPathFileName, dbRow.Name) {
-				filename = define.ComposeProjectDeployOverrideFileName
+		uri = function.PathSeparatorToSlash(uri)
+		var filePath string
+		if composeSetting.Type == accessor.ComposeTypeOutPath && !composeSetting.IsDelegate() {
+			// 未接管的外部任务可以引用其他目录下的配置文件。
+			filePath = function.SlashPathToSystem(uri)
+		} else {
+			fileName := path.Base(uri)
+			if index > 0 && composeSetting.IsDelegate() && fileName == fmt.Sprintf(define.ComposeProjectDeployOverrideOutPathFileName, dbRow.Name) {
+				fileName = define.ComposeProjectDeployOverrideFileName
 			}
-			filePath = filepath.Join(filepath.Dir(composeFile), filename)
+			filePath = filepath.Join(storageDir, fileName)
 		}
 		if !function.InArray(fileList, filePath) {
 			fileList = append(fileList, filePath)
 		}
 	}
 	if composeSetting.Type == accessor.ComposeTypeOutPath {
+		overrideFile := filepath.Join(storageDir, composeSetting.GetOverrideFileName(dbRow.Name))
 		if !function.InArray(fileList, overrideFile) {
 			if _, err := os.Stat(overrideFile); err == nil {
 				fileList = append(fileList, overrideFile)
 			} else if !errors.Is(err, os.ErrNotExist) {
-				return nil, err
+				return nil, "", err
 			}
 		}
 	}
-	fileList[0] = composeFile
 	optionList := make([]cli.ProjectOptionsFn, 0, len(fileList)+2)
 	for _, filePath := range fileList {
 		optionList = append(optionList, compose.WithYamlPath(filePath))
 	}
 	optionList = append(optionList, func(options *cli.ProjectOptions) error {
-		options.WorkingDir = filepath.Dir(composeFile)
+		options.WorkingDir = storageDir
 		return nil
 	})
 	if dbRow.Setting.RunName != "" {
@@ -386,45 +364,41 @@ func (self Compose) ComposeProjectOptionsFn(dbRow *entity.Compose) ([]cli.Projec
 	} else {
 		optionList = append(optionList, cli.WithName(dbRow.Name))
 	}
-	return optionList, nil
+	return optionList, workingDir, nil
 }
 
-func (self Compose) GetTasker(dockerSdk *docker.Client, dbRow *entity.Compose) (taskResult *compose.Task, warning error, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+func (self Compose) GetTasker(dockerSdk *docker.Client, dbRow *entity.Compose) (tasker *compose.Task, err error) {
 	defer func() {
-		if err == nil || errors.Is(err, ErrMissingComposeFile) || function.IsErrorMessage(err) {
-			return
-		}
-		if function.ErrorHasKeyword(err, "invalid project name") {
+		if err != nil && function.ErrorHasKeyword(err, "invalid project name") {
+			tasker = nil
 			err = function.ErrorMessage(define.ErrorMessageComposeNameInvalid)
-		} else {
-			err = function.ErrorMessage(define.ErrorMessageComposeParseYamlIncorrect, "error", errors.Join(warning, err).Error())
 		}
 	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
-	optionList, err := self.ComposeProjectOptionsFn(dbRow)
+	optionList, workingDir, err := self.ComposeProjectOptionsFn(dbRow)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	projectOptions, err := cli.NewProjectOptions(nil, optionList...)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	taskEnv := append(make([]types2.EnvItem, 0, len(dbRow.Setting.Environment)), dbRow.Setting.Environment...)
 	task := &compose.Task{ComposeFiles: projectOptions.ConfigPaths}
 	defaultEnvPath, defaultEnvContent, err := task.GetDefaultEnv()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if defaultEnvContent != nil {
 		fileEnv, err := dotenv.UnmarshalWithLookup(string(defaultEnvContent), nil)
 		if err != nil {
-			return task, nil, function.ErrorMessage(define.ErrorMessageComposeEnvInvalid, "error", err.Error())
+			return task, function.ErrorMessage(define.ErrorMessageComposeEnvInvalid, "error", err.Error())
 		}
 		fileInfo, err := os.Stat(defaultEnvPath)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		updatedAt, _ := time.ParseInLocation(time.DateTime, dbRow.Setting.UpdatedAt, time.Local)
 		envIndexMap := make(map[string]int, len(taskEnv))
@@ -451,76 +425,31 @@ func (self Compose) GetTasker(dockerSdk *docker.Client, dbRow *entity.Compose) (
 		}
 	}
 	task.Environment = taskEnv
-	task.Project = &types.Project{}
 	fileInfo, err := os.Stat(task.ComposeFiles[0])
 	if errors.Is(err, os.ErrNotExist) {
-		return task, nil, ErrMissingComposeFile
+		return task, ErrMissingComposeFile
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if !fileInfo.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("compose file %q is not a regular file", task.ComposeFiles[0])
+		return nil, fmt.Errorf("compose file %q is not a regular file", task.ComposeFiles[0])
 	}
 	if fileInfo.Size() == 0 {
-		return task, nil, ErrMissingComposeFile
+		return task, ErrMissingComposeFile
 	}
 	if err := cli.WithEnv(function.PluckArrayWalk(taskEnv, func(item types2.EnvItem) (string, bool) {
 		return fmt.Sprintf("%s=%s", item.Name, item.Value), true
 	}))(projectOptions); err != nil {
-		return task, nil, err
+		return task, err
 	}
 	tasker, warning, err := compose.NewCompose(ctx, dockerSdk, projectOptions)
 	if err != nil {
-		return task, warning, err
+		return task, errors.Join(warning, err)
 	}
 	tasker.Environment = taskEnv
-	if dbRow.Setting.Type == accessor.ComposeTypeOutPath {
-		tasker.WorkingDir = path.Dir(function.PathSeparatorToSlash(dbRow.Setting.Uri[0]))
-	} else if containerDir, hostDir := self.ComposeDir(dbRow.Setting.DockerEnvName); hostDir != "" {
-		relativeDir, err := filepath.Rel(function.SlashPathToSystem(containerDir), tasker.Project.WorkingDir)
-		if err != nil {
-			return nil, warning, err
-		}
-		tasker.WorkingDir = path.Join(hostDir, filepath.ToSlash(relativeDir))
-	}
-	return tasker, warning, nil
-}
-
-func (self Compose) ValidateRelativeBindMounts(tasker *compose.Task) error {
-	if tasker == nil || !strings.HasPrefix(filepath.Clean(tasker.WorkingDir), define.ComposeVolumeCheckPath+string(filepath.Separator)) {
-		return nil
-	}
-	for serviceName, service := range tasker.Project.AllServices() {
-		for _, volume := range service.Volumes {
-			if volume.Type != types.VolumeTypeBind {
-				continue
-			}
-			source := paths.ExpandUser(volume.Source)
-			if source == "" || filepath.IsAbs(source) || paths.IsWindowsAbs(source) {
-				continue
-			}
-			return function.ErrorMessage(
-				define.ErrorMessageComposeRelativeBindOnVolume,
-				serviceName, volume.Source, volume.Target,
-			)
-		}
-	}
-	return nil
-}
-
-func (self Compose) makeDeployYamlHeader(yaml []byte) []byte {
-	if !bytes.Contains(yaml, []byte("!!!dpanel")) {
-		yaml = append([]byte(`# !!!dpanel
-# 此文件由 dpanel 面板自动生成，请勿手动修改！！！
-# 如果有修改需求，请编辑原始 yaml 文件或是 Compose 任务。
-`), yaml...)
-	}
-	return yaml
-}
-
-func (self Compose) getDPanelProjectName(name string) string {
-	return fmt.Sprintf(define.ComposeProjectName, strings.ReplaceAll(name, "@", "-"))
+	tasker.WorkingDir = workingDir
+	return tasker, nil
 }
 
 func (self Compose) WriteEnvFile(envFilePath string, envList []types2.EnvItem) error {
@@ -572,155 +501,4 @@ func (self Compose) ParseEnvItemValue(env []types2.EnvItem) ([]types2.EnvItem, e
 		}
 		return item, true
 	}), nil
-}
-
-func (self Compose) ComposeDir(dockerEnvName string) (containerDir, hostDir string) {
-	containerDir, err := filepath.Abs(storage.Local{}.GetComposePath(dockerEnvName))
-	if err != nil {
-		return "", ""
-	}
-	containerDir = filepath.ToSlash(containerDir)
-	if !function.IsRunInDocker() {
-		return containerDir, containerDir
-	}
-
-	dpanelInfo := commonlogic.Setting{}.GetDPanelInfo()
-	mountDestination := ""
-	for _, mount := range dpanelInfo.ContainerInfo.Mounts {
-		destination := filepath.Clean(mount.Destination)
-		if !filepath.IsAbs(destination) || len(destination) <= len(mountDestination) {
-			continue
-		}
-		relativeDir, err := filepath.Rel(destination, containerDir)
-		if err != nil || !filepath.IsLocal(relativeDir) {
-			continue
-		}
-		mountDestination = destination
-		hostDir = ""
-		source := function.PathSeparatorToSlash(mount.Source)
-		switch mount.Type {
-		case "bind":
-			if filepath.IsAbs(source) || paths.IsWindowsAbs(source) {
-				hostDir = source
-				if relativeDir != "." {
-					hostDir = path.Join(source, filepath.ToSlash(relativeDir))
-				}
-			}
-		case "volume":
-			hostDir = path.Join(define.ComposeVolumeCheckPath, dockerEnvName)
-		}
-	}
-	return containerDir, hostDir
-}
-
-// SyncLocalDir aligns a host path with a directory visible to the panel.
-func (self Compose) SyncLocalDir(sourceDir, targetDir string) error {
-	if filepath.Clean(sourceDir) == filepath.Clean(targetDir) {
-		return nil
-	}
-	if targetInfo, err := os.Stat(targetDir); err == nil && targetInfo.IsDir() {
-		if sourceInfo, err := os.Stat(sourceDir); err == nil && os.SameFile(sourceInfo, targetInfo) {
-			return nil
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(targetDir), os.ModePerm); err != nil {
-		return fmt.Errorf("prepare compose path %q: %w", targetDir, err)
-	}
-	if existing, err := os.Readlink(targetDir); err == nil {
-		if filepath.Clean(existing) == filepath.Clean(sourceDir) {
-			return nil
-		}
-		return fmt.Errorf("compose path %q already links to %q", targetDir, existing)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("compose path %q already exists: %w", targetDir, err)
-	}
-	if err := os.Symlink(sourceDir, targetDir); err != nil {
-		return fmt.Errorf("link compose directory %q: %w", targetDir, err)
-	}
-	return nil
-}
-
-func (self Compose) DeleteLocalLink(sourceDir, targetDir string) error {
-	if filepath.Clean(sourceDir) == filepath.Clean(targetDir) {
-		return nil
-	}
-	fileInfo, err := os.Lstat(targetDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if fileInfo.Mode()&os.ModeSymlink == 0 {
-		return nil
-	}
-	linkDir, err := os.Readlink(targetDir)
-	if err != nil {
-		return err
-	}
-	if !filepath.IsAbs(linkDir) {
-		linkDir = filepath.Join(filepath.Dir(targetDir), linkDir)
-	}
-	if filepath.Clean(linkDir) != filepath.Clean(sourceDir) {
-		return function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
-	}
-	if err = os.Remove(targetDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-// SyncRemoteDir copies a panel Compose directory to the selected remote Docker filesystem.
-func (self Compose) SyncRemoteDir(ctx context.Context, dockerSdk *docker.Client, sourceDir, targetDir string, hostTarget bool) (err error) {
-	var fileSystem serviceafs.Fs
-	if hostTarget {
-		if !path.IsAbs(targetDir) || path.Clean(targetDir) != targetDir {
-			return fmt.Errorf("invalid remote compose target %q", targetDir)
-		}
-		var hostExplorerName string
-		hostExplorerName, err = factor.NewExplorerHost(dockerSdk, factor.HostCreateOption{})
-		if err != nil {
-			return err
-		}
-		defer func() { err = errors.Join(err, factor.Destroy(dockerSdk, hostExplorerName)) }()
-		fileSystem, err = dockerfs.New(
-			dockerfs.WithDockerSdk(dockerSdk),
-			dockerfs.WithProxyContainer(hostExplorerName),
-			dockerfs.WithRoot(factor.HostExplorerMountPath),
-		)
-	} else {
-		var relativeDir string
-		relativeDir, err = filepath.Rel(storage.Local{}.GetStorageLocalPath(), sourceDir)
-		if err != nil {
-			return err
-		}
-		targetDir = path.Join("/", filepath.ToSlash(relativeDir))
-		fileSystem, err = (commonlogic.Explorer{}).Afs(ctx,
-			commonlogic.ExplorerMountPoint(commonlogic.ExplorerMountTypeContainer+":"+factor.ExplorerName), dockerSdk,
-		)
-	}
-	if err != nil {
-		return err
-	}
-	return fileSystem.Import([]serviceafs.TransferFile{{Source: sourceDir, Target: targetDir}})
-}
-
-func (self Compose) DeleteRemoteDir(ctx context.Context, dockerSdk *docker.Client, sourceDir string) error {
-	composePath := storage.Local{}.GetComposePath(dockerSdk.DockerEnv.GetComposeEnvName())
-	relativeDir, err := filepath.Rel(composePath, sourceDir)
-	if err != nil || relativeDir == "." || !filepath.IsLocal(relativeDir) {
-		return function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
-	}
-	fileSystem, err := (commonlogic.Explorer{}).Afs(ctx,
-		commonlogic.ExplorerMountPoint(commonlogic.ExplorerMountTypeContainer+":"+factor.ExplorerName), dockerSdk,
-	)
-	if err != nil {
-		return err
-	}
-	defer fileSystem.Destroy()
-	targetDir := path.Join("/", filepath.Base(composePath), filepath.ToSlash(relativeDir))
-	if err = fileSystem.RemoveAll(targetDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
 }

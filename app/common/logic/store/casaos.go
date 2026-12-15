@@ -12,6 +12,7 @@ import (
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker/types"
+	"github.com/donknap/dpanel/common/service/storage"
 	sourcesync "github.com/donknap/dpanel/common/service/sync"
 	"github.com/donknap/dpanel/common/types/define"
 	"gopkg.in/yaml.v3"
@@ -37,8 +38,21 @@ func (self CasaOs) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 			}
 		}
 	}()
+	workspace, err := (storage.Local{}).CreateTempDir("")
+	if err != nil {
+		return nil, err
+	}
+	syncService, err := sourcesync.New(workspace)
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(workspace))
+	}
+	defer func() {
+		if err := syncService.Close(); err != nil {
+			slog.Warn("remove store sync workspace", "error", err)
+		}
+	}()
 	stagePath := filepath.Join(stageRoot, self.row.Name)
-	if err = sourcesync.ByZip(ctx, sourceURL, stagePath, stageRoot, sourcesync.ZipOption{Root: "Apps"}); err != nil {
+	if err = syncService.ByZip(ctx, sourceURL, stagePath, sourcesync.ZipOption{Root: "Apps"}); err != nil {
 		return nil, err
 	}
 	candidate := self

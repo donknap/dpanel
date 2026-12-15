@@ -1,15 +1,10 @@
 package accessor
 
 import (
-	"errors"
 	"fmt"
-	"path"
-	"path/filepath"
 
-	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker/types"
-	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
 )
 
@@ -59,34 +54,9 @@ func (self ComposeSettingOption) IsDelegate() bool {
 	return self.Type == ComposeTypeOutPath && self.Delegate != nil && *self.Delegate
 }
 
-func (self ComposeSettingOption) GetUriPath(composeName string) (string, string, error) {
-	if !function.IsSafeString(composeName, function.StringRuleName) || len(self.Uri) == 0 || self.Uri[0] == "" {
-		return "", "", errors.New("invalid compose configuration path")
+func (self ComposeSettingOption) GetOverrideFileName(taskName string) string {
+	if self.Type == ComposeTypeOutPath && !self.IsDelegate() {
+		return fmt.Sprintf(define.ComposeProjectDeployOverrideOutPathFileName, taskName)
 	}
-	if self.Type == ComposeTypeOutPath {
-		composeFile := function.SlashPathToSystem(self.Uri[0])
-		overrideFileName := define.ComposeProjectDeployOverrideFileName
-		if self.IsDelegate() {
-			composeFileName := path.Base(self.Uri[0])
-			if !filepath.IsLocal(composeFileName) || composeFileName == "." {
-				return "", "", errors.New("invalid compose configuration path")
-			}
-			composeFile = filepath.Join(storage.Local{}.GetComposeProjectPath(self.DockerEnvName, composeName), composeFileName)
-		} else {
-			overrideFileName = fmt.Sprintf(define.ComposeProjectDeployOverrideOutPathFileName, composeName)
-		}
-		return composeFile, filepath.Join(filepath.Dir(composeFile), overrideFileName), nil
-	}
-	composeUri := function.SlashPathToSystem(self.Uri[0])
-	for _, uri := range self.Uri {
-		if !filepath.IsLocal(uri) {
-			return "", "", fmt.Errorf("invalid compose URI %q", uri)
-		}
-		uri = function.SlashPathToSystem(uri)
-		if filepath.Dir(uri) != filepath.Dir(composeUri) {
-			return "", "", errors.New("compose files must share a directory")
-		}
-	}
-	composeFile := filepath.Join(storage.Local{}.GetComposePath(self.DockerEnvName), composeUri)
-	return composeFile, filepath.Join(filepath.Dir(composeFile), define.ComposeProjectDeployOverrideFileName), nil
+	return define.ComposeProjectDeployOverrideFileName
 }

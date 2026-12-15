@@ -40,14 +40,6 @@ func (self Local) GetCertDomainPath() string {
 	return fmt.Sprintf("%s/acme/", self.GetStorageLocalPath())
 }
 
-func (self Local) GetComposePath(prefix string) string {
-	if prefix == "" || prefix == define.DockerDefaultClientName {
-		return filepath.Join(self.GetStorageLocalPath(), "compose")
-	} else {
-		return filepath.Join(self.GetStorageLocalPath(), "compose-"+prefix)
-	}
-}
-
 func (self Local) GetStorePath() string {
 	return filepath.Join(self.GetStorageLocalPath(), "store")
 }
@@ -91,10 +83,6 @@ func (self Local) GetNginxExtraSettingPath() string {
 
 func (self Local) GetNginxExtraSettingFilePath(fileName string) string {
 	return function.SafePathJoin(self.GetNginxExtraSettingPath(), fileName)
-}
-
-func (self Local) GetComposeProjectPath(dockerEnvName string, projectName string) string {
-	return function.SafePathJoin(self.GetComposePath(dockerEnvName), projectName)
 }
 
 func (self Local) GetStorageLocalPath() string {

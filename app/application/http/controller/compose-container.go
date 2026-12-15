@@ -7,9 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path"
-	"path/filepath"
-	"strings"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/donknap/dpanel/app/application/logic"
@@ -89,7 +86,7 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 	} else {
 		composeRow.Setting.DeployServiceName = params.ServiceNameList
 	}
-	tasker, _, err := logic.Compose{}.GetTasker(dockerSdk, &entity.Compose{
+	tasker, err := logic.Compose{}.GetTasker(dockerSdk, &entity.Compose{
 		Name: composeRow.Name,
 		Setting: &accessor.ComposeSettingOption{
 			Type:          composeRow.Setting.Type,
@@ -105,11 +102,15 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 	if err != nil {
 		return
 	}
+	if err = tasker.Validate(); err != nil {
+		err = function.ErrorMessage(define.ErrorMessageComposeParseYamlIncorrect, "error", err.Error())
+		return
+	}
 	if !buildOnly {
-		if err = (logic.Compose{}).ValidateRelativeBindMounts(tasker); err != nil {
+		if err = tasker.ValidateRelativeBindMounts(); err != nil {
 			return
 		}
-		if err = composeRow.Setting.Script.Run(http.Request.Context(), filepath.Dir(tasker.ComposeFiles[0]), compose.ScriptInstall); err != nil {
+		if err = composeRow.Setting.Script.Run(http.Request.Context(), tasker.Project.WorkingDir, compose.ScriptInstall); err != nil {
 			return
 		}
 		if params.CreatePath {
@@ -272,30 +273,9 @@ func (self Compose) ContainerDestroy(http *gin.Context) {
 		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
 		return
 	}
-	composePath := storage.Local{}.GetComposePath(composeRow.Setting.DockerEnvName)
-	var targetPath string
-	if params.DeletePath {
-		if composeRow.ID > 0 && !params.DeleteData {
-			self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageComposeDeleteFileMustDeleteTask), 500)
-			return
-		}
-		targetPath = composeRow.Name
-		if composeRow.Setting.Type != accessor.ComposeTypeOutPath {
-			composeFile, _, err := composeRow.Setting.GetUriPath(composeRow.Name)
-			if err != nil {
-				self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
-				return
-			}
-			targetPath, err = filepath.Rel(composePath, filepath.Dir(composeFile))
-			if err != nil {
-				self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
-				return
-			}
-		}
-		if targetPath == "." || !filepath.IsLocal(targetPath) {
-			self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
-			return
-		}
+	if params.DeletePath && composeRow.ID > 0 && !params.DeleteData {
+		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageComposeDeleteFileMustDeleteTask), 500)
+		return
 	}
 	if runCompose != nil && len(runCompose.ContainerList) != 0 {
 		progress := ws.NewProgressPip(fmt.Sprintf(ws.MessageTypeCompose, params.Id))
@@ -319,13 +299,17 @@ func (self Compose) ContainerDestroy(http *gin.Context) {
 	if params.DeleteData && composeRow.ID > 0 {
 		if script := composeRow.Setting.Script; script != nil && script.Uninstall != "" {
 			// 删除残缺任务不要求 YAML 仍能解析。
-			composeFile, _, err := composeRow.Setting.GetUriPath(composeRow.Name)
+			storageDir, _, err := logic.ComposeDir{}.GetTaskPath(composeRow)
 			if err == nil {
-				err = script.Run(http.Request.Context(), filepath.Dir(composeFile), compose.ScriptUninstall)
+				err = script.Run(http.Request.Context(), storageDir, compose.ScriptUninstall)
+				var pathErr *os.PathError
+				if err != nil && !errors.As(err, &pathErr) && !errors.Is(err, os.ErrPermission) {
+					self.JsonResponseWithError(http, err, 500)
+					return
+				}
 			}
 			if err != nil {
-				self.JsonResponseWithError(http, err, 500)
-				return
+				slog.Warn("skip compose uninstall script", "task", composeRow.Name, "error", err)
 			}
 		}
 		_, err := dao.Compose.Where(dao.Compose.ID.Eq(composeRow.ID)).Delete()
@@ -347,46 +331,8 @@ func (self Compose) ContainerDestroy(http *gin.Context) {
 	}
 
 	if params.DeletePath {
-		sourceDir := filepath.Join(composePath, targetPath)
-		if composeRow.ID > 0 {
-			if function.IsRunInDocker() {
-				var targetDir string
-				if composeRow.Setting.Type == accessor.ComposeTypeOutPath {
-					if composeRow.Setting.IsDelegate() && len(composeRow.Setting.Uri) > 0 {
-						targetDir = path.Dir(function.PathSeparatorToSlash(composeRow.Setting.Uri[0]))
-					}
-				} else if _, hostDir := (logic.Compose{}).ComposeDir(composeRow.Setting.DockerEnvName); hostDir != "" {
-					targetDir = path.Join(hostDir, filepath.ToSlash(targetPath))
-				}
-				if targetDir != "" {
-					workingDir := function.SlashPathToSystem(targetDir)
-					if hostDir, ok := function.WindowsPathToSlash(targetDir); ok {
-						workingDir = filepath.Join("/mnt/host", strings.TrimPrefix(hostDir, "/"))
-					}
-					if err = (logic.Compose{}).DeleteLocalLink(sourceDir, workingDir); err != nil {
-						self.JsonResponseWithError(http, err, 500)
-						return
-					}
-				}
-			}
-			if dockerSdk.DockerEnv.IsRemote() && composeRow.Setting.Type != accessor.ComposeTypeOutPath {
-				if err = (logic.Compose{}).DeleteRemoteDir(http, dockerSdk, sourceDir); err != nil {
-					self.JsonResponseWithError(http, err, 500)
-					return
-				}
-			}
-		}
-		composeRoot, err := os.OpenRoot(composePath)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			self.JsonResponseWithError(http, err, 500)
-			return
-		}
-		if err == nil {
-			defer composeRoot.Close()
-			if err = composeRoot.RemoveAll(targetPath); err != nil {
-				self.JsonResponseWithError(http, err, 500)
-				return
-			}
+		if err := (logic.ComposeDir{}).Delete(dockerSdk, composeRow); err != nil {
+			slog.Warn("clean compose directory", "task", composeRow.Name, "error", err)
 		}
 	}
 
@@ -417,9 +363,13 @@ func (self Compose) ContainerCtrl(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	tasker, _, err := logic.Compose{}.GetTasker(dockerSdk, composeRow)
+	tasker, err := logic.Compose{}.GetTasker(dockerSdk, composeRow)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	if err = tasker.Validate(); err != nil {
+		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageComposeParseYamlIncorrect, "error", err.Error()), 500)
 		return
 	}
 	progress := ws.NewProgressPip(fmt.Sprintf(ws.MessageTypeCompose, params.Id))
@@ -466,9 +416,13 @@ func (self Compose) ContainerLog(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	tasker, _, err := logic.Compose{}.GetTasker(dockerSdk, composeRow)
+	tasker, err := logic.Compose{}.GetTasker(dockerSdk, composeRow)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	if err = tasker.Validate(); err != nil {
+		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageComposeParseYamlIncorrect, "error", err.Error()), 500)
 		return
 	}
 	if params.Download {

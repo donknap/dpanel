@@ -6,9 +6,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/paths"
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/donknap/dpanel/common/function"
@@ -19,6 +22,8 @@ import (
 
 type Task struct {
 	dockerSdk    *docker.Client
+	model        map[string]any
+	loadOption   *loader.Options
 	Name         string
 	Project      *types.Project
 	ComposeFiles []string
@@ -76,7 +81,7 @@ func (self Task) Deploy(option DeployOption) (io.ReadCloser, error) {
 	if buildOnly {
 		cmd = []string{"build"}
 	} else {
-		cmd = []string{"up", "-d"}
+		cmd = []string{"up", "-d", "--force-recreate"}
 		if option.Up == nil || option.Build == nil || *option.Build {
 			cmd = append(cmd, "--build")
 		} else {
@@ -99,6 +104,96 @@ func (self Task) Deploy(option DeployOption) (io.ReadCloser, error) {
 		cmd = append(cmd, self.Project.ServiceNames()...)
 	}
 	return self.runCommand(cmd)
+}
+
+// ValidateRelativeBindMounts 如果没有显未挂载目录，不可以使用相对目录
+func (self Task) ValidateRelativeBindMounts() error {
+	for serviceName, service := range self.Project.AllServices() {
+		for _, volume := range service.Volumes {
+			if volume.Type != types.VolumeTypeBind {
+				continue
+			}
+			source := paths.ExpandUser(volume.Source)
+			if source == "" || filepath.IsAbs(source) || paths.IsWindowsAbs(source) {
+				continue
+			}
+			if !strings.HasPrefix(filepath.Clean(self.WorkingDir), define.ComposeVolumeCheckPath+string(filepath.Separator)) {
+				return nil
+			}
+			return function.ErrorMessage(
+				define.ErrorMessageComposeRelativeBindOnVolume,
+				serviceName, volume.Source, volume.Target,
+			)
+		}
+	}
+	return nil
+}
+
+// 以部署工作目录而非面板存放 YAML 的目录解释相对挂载；挂载整个项目或其上级时不能清理任何入口。
+func (self *Task) GetBindEntryList() ([]string, error) {
+	root := function.PathSeparatorToSlash(self.WorkingDir)
+	if converted, ok := function.WindowsPathToSlash(root); ok {
+		root = converted
+	}
+	if !path.IsAbs(root) {
+		return nil, fmt.Errorf("invalid compose working directory %q", self.WorkingDir)
+	}
+	// include 中的挂载可能已由 Compose 展开为面板侧的绝对路径。
+	rootList := []string{root}
+	panelRoot := function.PathSeparatorToSlash(self.Project.WorkingDir)
+	if converted, ok := function.WindowsPathToSlash(panelRoot); ok {
+		panelRoot = converted
+	}
+	if panelRoot != root && path.IsAbs(panelRoot) {
+		rootList = append(rootList, panelRoot)
+	}
+	var sourceList, ignoreList []string
+	for _, service := range self.Project.AllServices() {
+		for _, mount := range service.Volumes {
+			if mount.Type == types.VolumeTypeBind {
+				sourceList = append(sourceList, mount.Source)
+			}
+		}
+	}
+	for _, volume := range self.Project.Volumes {
+		flags := strings.Split(volume.DriverOpts["o"], ",")
+		if (volume.Driver == "" || volume.Driver == "local") && (slices.Contains(flags, "bind") || slices.Contains(flags, "rbind")) {
+			sourceList = append(sourceList, volume.DriverOpts["device"])
+		}
+	}
+	for _, source := range sourceList {
+		// Linux 文件名可包含反斜杠，不能把这样的挂载误当作另一个一级目录。
+		if strings.Contains(source, `\`) && !paths.IsWindowsAbs(source) && !paths.IsWindowsAbs(self.WorkingDir) && filepath.Separator != '\\' {
+			return nil, fmt.Errorf("ambiguous compose bind source %q", source)
+		}
+		source = function.PathSeparatorToSlash(paths.ExpandUser(source))
+		if source == "" || strings.HasPrefix(source, "~") {
+			return nil, fmt.Errorf("cannot determine compose bind source %q", source)
+		}
+		if converted, ok := function.WindowsPathToSlash(source); ok {
+			source = converted
+		}
+		if !path.IsAbs(source) {
+			source = path.Join(root, source)
+		}
+		source = path.Clean(source)
+		// 按组件比较；盘符路径和大小写不敏感的文件系统也不能漏掉保护项。
+		parts := strings.FieldsFunc(source, func(r rune) bool { return r == '/' })
+		for _, base := range rootList {
+			baseParts := strings.FieldsFunc(path.Clean(base), func(r rune) bool { return r == '/' })
+			n := min(len(parts), len(baseParts))
+			if !slices.EqualFunc(baseParts[:n], parts[:n], strings.EqualFold) {
+				continue
+			}
+			if len(parts) <= len(baseParts) {
+				return []string{"."}, nil
+			}
+			if !slices.Contains(ignoreList, parts[n]) {
+				ignoreList = append(ignoreList, parts[n])
+			}
+		}
+	}
+	return ignoreList, nil
 }
 
 func (self Task) CreateBindPath() {
