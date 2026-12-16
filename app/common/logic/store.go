@@ -13,6 +13,7 @@ import (
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
+	"golang.org/x/mod/semver"
 )
 
 type Store struct{ row *entity.Store }
@@ -55,8 +56,25 @@ func (self *Store) GetApp(name string) (*StoreApp, error) {
 }
 
 func (app *StoreApp) GetVersion(name string) (*StoreAppVersion, error) {
+	if name == "" {
+		// 插件源只发布当前版本，版本名不一定是语义化版本号。
+		var latest string
+		for key := range app.Version {
+			if len(app.Version) == 1 || key == "latest" {
+				name = key
+				break
+			}
+			value := "v" + strings.TrimPrefix(key, "v")
+			if !semver.IsValid(value) {
+				continue
+			}
+			if order := semver.Compare(value, latest); order > 0 || order == 0 && key < name {
+				name, latest = key, value
+			}
+		}
+	}
 	version, ok := app.Version[name]
-	if !ok {
+	if name == "" || !ok {
 		return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
 	}
 	for count := 0; version.Ref != ""; count++ {

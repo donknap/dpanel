@@ -262,9 +262,10 @@ func (self Store) Sync(http *gin.Context) {
 	sourceList := make([]string, 0, len(storeRow.Setting.Mirror)+1)
 	if storeRow.Name == define.StoreSystemPluginName && storeRow.Setting.Type == define.StoreTypeDPanel && facade.GetConfig().GetString("app.env") == "debug" {
 		sourceList = append(sourceList, define.StoreSystemPluginBetaImage)
-	}
-	var daemonSourceList []string
-	if storeRow.Setting.Type != define.StoreTypeOnePanelLocal {
+	} else if storeRow.Setting.Type == define.StoreTypeOnePanelLocal {
+		sourceList = append(sourceList, storeRow.Setting.Url)
+	} else {
+		var daemonSourceList []string
 		type sourceCheck struct {
 			address  string
 			duration time.Duration
@@ -311,11 +312,11 @@ func (self Store) Sync(http *gin.Context) {
 		for _, item := range checkList {
 			sourceList = append(sourceList, item.address)
 		}
+		slog.Info("store select url", "name", storeRow.Name, "url", sourceList)
+		sourceList = append(sourceList, storeRow.Setting.Url)
+		sourceList = append(sourceList, daemonSourceList...)
 	}
-	slog.Info("store select url", "name", storeRow.Name, "url", sourceList)
 
-	sourceList = append(sourceList, storeRow.Setting.Url)
-	sourceList = append(sourceList, daemonSourceList...)
 	var appList []accessor.StoreAppDetail
 	var syncSourceURL string
 	for _, address := range sourceList {
@@ -408,7 +409,7 @@ func (self Store) Deploy(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	targetDir, _, err := applicationlogic.ComposeDir{}.GetTaskPath(composeRow)
+	storageDir, _, err := applicationlogic.ComposeDir{}.GetTaskPath(composeRow)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
@@ -437,7 +438,7 @@ func (self Store) Deploy(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	envFilePath := filepath.Join(targetDir, define.ComposeDefaultEnvFileName)
+	envFilePath := filepath.Join(storageDir, define.ComposeDefaultEnvFileName)
 	envFileInfo, err := os.Lstat(envFilePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		self.JsonResponseWithError(http, err, 500)
@@ -447,7 +448,7 @@ func (self Store) Deploy(http *gin.Context) {
 		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
 		return
 	}
-	if err := task.Install(dockerSdk, targetDir); err != nil {
+	if err = task.Install(dockerSdk, storageDir); err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
@@ -465,12 +466,12 @@ func (self Store) Deploy(http *gin.Context) {
 		script.Uninstall = template.Uninstall
 	}
 	composeRow.Setting.Store = task.ComposeDetail.Setting.Store
-	fileInfo, err := os.Stat(filepath.Join(targetDir, path.Base(composeUri)))
+	_, err = os.Stat(filepath.Join(storageDir, path.Base(composeUri)))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	composeRow.Setting.Dangling = errors.Is(err, os.ErrNotExist) || fileInfo.Size() == 0
+	composeRow.Setting.Dangling = errors.Is(err, os.ErrNotExist)
 	composeRow.Setting.UpdatedAt = time.Now().Local().Format(time.DateTime)
 	if err = dao.Compose.Save(composeRow); err != nil {
 		self.JsonResponseWithError(http, err, 500)

@@ -129,8 +129,8 @@ func (self Task) ValidateRelativeBindMounts() error {
 	return nil
 }
 
-// 以部署工作目录而非面板存放 YAML 的目录解释相对挂载；挂载整个项目或其上级时不能清理任何入口。
-func (self *Task) GetBindEntryList() ([]string, error) {
+// GetProtectEntryList 返回同步时应保留的一级入口。引用整个任务目录或其上级时，不能清理任何入口。
+func (self *Task) GetProtectEntryList() ([]string, error) {
 	root := function.PathSeparatorToSlash(self.WorkingDir)
 	if converted, ok := function.WindowsPathToSlash(root); ok {
 		root = converted
@@ -138,7 +138,7 @@ func (self *Task) GetBindEntryList() ([]string, error) {
 	if !path.IsAbs(root) {
 		return nil, fmt.Errorf("invalid compose working directory %q", self.WorkingDir)
 	}
-	// include 中的挂载可能已由 Compose 展开为面板侧的绝对路径。
+	// 相对路径以部署工作目录为准，部分依赖已由 Compose 展开为面板侧的绝对路径。
 	rootList := []string{root}
 	panelRoot := function.PathSeparatorToSlash(self.Project.WorkingDir)
 	if converted, ok := function.WindowsPathToSlash(panelRoot); ok {
@@ -148,11 +148,44 @@ func (self *Task) GetBindEntryList() ([]string, error) {
 		rootList = append(rootList, panelRoot)
 	}
 	var sourceList, ignoreList []string
+	addBuildContext := func(buildContext string) {
+		// 与 Compose 的路径解析一致，远程和服务构建上下文不是任务目录中的文件。
+		if strings.Contains(buildContext, "://") || strings.HasPrefix(buildContext, types.ServicePrefix) ||
+			strings.HasPrefix(buildContext, "git@") || strings.HasPrefix(buildContext, "github.com/") {
+			return
+		}
+		sourceList = append(sourceList, buildContext)
+	}
 	for _, service := range self.Project.AllServices() {
 		for _, mount := range service.Volumes {
 			if mount.Type == types.VolumeTypeBind {
 				sourceList = append(sourceList, mount.Source)
 			}
+		}
+		for _, envFile := range service.EnvFiles {
+			sourceList = append(sourceList, envFile.Path)
+		}
+		sourceList = append(sourceList, service.LabelFiles...)
+		if service.Build == nil {
+			continue
+		}
+		buildContext := service.Build.Context
+		if buildContext == "" {
+			buildContext = "."
+		}
+		addBuildContext(buildContext)
+		for _, additionalContext := range service.Build.AdditionalContexts {
+			addBuildContext(additionalContext)
+		}
+	}
+	for _, config := range self.Project.Configs {
+		if config.File != "" {
+			sourceList = append(sourceList, config.File)
+		}
+	}
+	for _, secret := range self.Project.Secrets {
+		if secret.File != "" {
+			sourceList = append(sourceList, secret.File)
 		}
 	}
 	for _, volume := range self.Project.Volumes {
@@ -162,13 +195,13 @@ func (self *Task) GetBindEntryList() ([]string, error) {
 		}
 	}
 	for _, source := range sourceList {
-		// Linux 文件名可包含反斜杠，不能把这样的挂载误当作另一个一级目录。
+		// Linux 文件名可包含反斜杠，不能把这样的路径误当作另一个一级目录。
 		if strings.Contains(source, `\`) && !paths.IsWindowsAbs(source) && !paths.IsWindowsAbs(self.WorkingDir) && filepath.Separator != '\\' {
-			return nil, fmt.Errorf("ambiguous compose bind source %q", source)
+			return nil, fmt.Errorf("ambiguous compose source path %q", source)
 		}
 		source = function.PathSeparatorToSlash(paths.ExpandUser(source))
 		if source == "" || strings.HasPrefix(source, "~") {
-			return nil, fmt.Errorf("cannot determine compose bind source %q", source)
+			return nil, fmt.Errorf("cannot determine compose source path %q", source)
 		}
 		if converted, ok := function.WindowsPathToSlash(source); ok {
 			source = converted

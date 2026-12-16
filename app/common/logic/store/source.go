@@ -20,6 +20,7 @@ import (
 	"github.com/donknap/dpanel/common/service/storage"
 	sourcesync "github.com/donknap/dpanel/common/service/sync"
 	"github.com/donknap/dpanel/common/types/define"
+	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 )
 
 // 目录切换与应用索引发布必须顺序完成。
@@ -66,6 +67,9 @@ func New(storeRow *entity.Store, tempPath string, optionList ...SourceOption) (S
 	repositoryURL := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(storeRow.Setting.Url), "/"), ".git")
 	if storeRow.Setting.Type == define.StoreTypeDPanel && storeRow.Setting.Url == define.StoreSystemPluginZipURL {
 		repositoryURL = define.StoreSystemPluginRepositoryURL
+		if storeRow.Setting.Mirror == nil && storeRow.Name == define.StoreSystemPluginName && facade.GetConfig().GetString("app.env") == "debug" {
+			storeRow.Setting.Mirror = []string{define.StoreSystemPluginBetaImage}
+		}
 	}
 	if mirrorList, ok := builtinStoreMirrorMap[repositoryURL]; ok {
 		if storeRow.Setting.Url != define.StoreSystemPluginZipURL {

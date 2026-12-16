@@ -254,7 +254,6 @@ func initDb() error {
 		// 旧迁移会整行保存 Compose，先转换历史商店来源。
 		&migrate.Upgrade20261209{},
 		&migrate.Upgrade20240909{},
-		&migrate.Upgrade20250106{},
 		&migrate.Upgrade20250113{},
 		&migrate.Upgrade20250401{},
 		&migrate.Upgrade20250521{},

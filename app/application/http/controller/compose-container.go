@@ -240,6 +240,11 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		}
 	}
 
+	if store := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && store != nil &&
+		store.Name != define.StoreSystemPluginName && store.AppVersion != "" && !store.SyncDone {
+		store.SyncDone = true
+		err = dao.Compose.Save(composeRow)
+	}
 	return
 }
 

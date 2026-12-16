@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/compose-spec/compose-go/v2/paths"
 	commonlogic "github.com/donknap/dpanel/app/common/logic"
@@ -22,6 +23,7 @@ import (
 	"github.com/donknap/dpanel/common/service/storage"
 	sourcesync "github.com/donknap/dpanel/common/service/sync"
 	"github.com/donknap/dpanel/common/types/define"
+	"gorm.io/gorm"
 )
 
 type ComposeDir struct{}
@@ -113,22 +115,28 @@ func (self ComposeDir) GetTaskPath(composeRow *entity.Compose) (storageDir, work
 	return storageDir, path.Join(hostDir, relativeDir), nil
 }
 
-func (self ComposeDir) SyncStoreDir(ctx context.Context, registered accessor.ComposeStoreOption, targetDir string, ignoreEntryList []string) (err error) {
-	if slices.Contains(ignoreEntryList, ".") {
+func (self ComposeDir) SyncStoreDir(store accessor.ComposeStoreOption, storageDir string, option sourcesync.DirOption) (err error) {
+	shop, err := (commonlogic.Store{}).NewByName(store.Name)
+	if store.AppVersion == "" && errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
 	}
-	shop, err := (commonlogic.Store{}).NewByName(registered.Name)
 	if err != nil {
 		return err
 	}
-	app, err := shop.GetApp(registered.AppName)
+	app, err := shop.GetApp(store.AppName)
 	if err != nil {
+		if store.AppVersion == "" && errors.Is(err, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)) {
+			return nil
+		}
 		return err
 	}
-	if registered.Type != app.Source.Setting.Type || registered.Url != app.Source.Setting.Url {
+	if store.Type != app.Source.Setting.Type || store.Url != app.Source.Setting.Url {
+		if store.AppVersion == "" {
+			return nil
+		}
 		return function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
 	}
-	version, err := app.GetVersion(registered.AppVersion)
+	version, err := app.GetVersion(store.AppVersion)
 	if err != nil {
 		return err
 	}
@@ -143,7 +151,8 @@ func (self ComposeDir) SyncStoreDir(ctx context.Context, registered accessor.Com
 	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return fmt.Errorf("invalid store compose template %q", task.ComposeFile)
 	}
-	// 先完整读取模板，避免读取失败时已经清空任务目录。
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
 	workspace, err := (storage.Local{}).CreateTempDir("")
 	if err != nil {
 		return err
@@ -153,12 +162,13 @@ func (self ComposeDir) SyncStoreDir(ctx context.Context, registered accessor.Com
 		return errors.Join(err, os.Remove(workspace))
 	}
 	defer func() { err = errors.Join(err, syncService.Close()) }()
-	stage := filepath.Join(workspace, "template")
-	_, err = function.CopyDir(stage, task.SourceDir, function.CopyDirOption{Mode: function.CopyModeSkip, IgnoreEntryList: ignoreEntryList, ExcludeFileList: []string{task.ComposeFile}})
-	if err != nil {
-		return err
-	}
-	return syncService.ByDir(ctx, stage, targetDir, sourcesync.DirOption{Force: true, IgnoreEntryList: ignoreEntryList})
+	// 表单保存的配置不从商店补写，也不能作为多余文件删除。
+	option.SkipCopyEntryList = append(option.SkipCopyEntryList, define.ComposeProjectDeployOverrideFileName, define.ComposeDefaultEnvFileName)
+	option.SkipRemoveEntryList = append(option.SkipRemoveEntryList, define.ComposeProjectDeployOverrideFileName, define.ComposeDefaultEnvFileName)
+	// 模板主文件名可能与保存的 YAML 不同，不能额外引入第二份主文件。
+	option.SkipCopyEntryList = append(option.SkipCopyEntryList, task.ComposeFile)
+	option.DeleteExtra = option.DeleteExtra && !slices.Contains(option.SkipRemoveEntryList, ".")
+	return syncService.ByDir(ctx, task.SourceDir, storageDir, option)
 }
 
 func (self ComposeDir) hostLinkPath(workingDir string) string {
@@ -169,52 +179,60 @@ func (self ComposeDir) hostLinkPath(workingDir string) string {
 }
 
 // SyncHostDir aligns a host path with a directory visible to the panel.
-func (self ComposeDir) SyncHostDir(sourceDir, workingDir string) error {
-	targetDir := self.hostLinkPath(workingDir)
-	if filepath.Clean(sourceDir) == filepath.Clean(targetDir) {
+func (self ComposeDir) SyncHostDir(storageDir, workingDir string) error {
+	linkPath := self.hostLinkPath(workingDir)
+	if filepath.Clean(storageDir) == filepath.Clean(linkPath) {
 		return nil
 	}
-	if targetInfo, err := os.Stat(targetDir); err == nil && targetInfo.IsDir() {
-		if sourceInfo, err := os.Stat(sourceDir); err == nil && os.SameFile(sourceInfo, targetInfo) {
+	if targetInfo, err := os.Stat(linkPath); err == nil && targetInfo.IsDir() {
+		if sourceInfo, err := os.Stat(storageDir); err == nil && os.SameFile(sourceInfo, targetInfo) {
 			return nil
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(targetDir), os.ModePerm); err != nil {
-		return fmt.Errorf("prepare compose path %q: %w", targetDir, err)
+	if err := os.MkdirAll(filepath.Dir(linkPath), os.ModePerm); err != nil {
+		return fmt.Errorf("prepare compose path %q: %w", linkPath, err)
 	}
-	if existing, err := os.Readlink(targetDir); err == nil {
-		if filepath.Clean(existing) == filepath.Clean(sourceDir) {
+	if existing, err := os.Readlink(linkPath); err == nil {
+		if filepath.Clean(existing) == filepath.Clean(storageDir) {
 			return nil
 		}
-		return fmt.Errorf("compose path %q already links to %q", targetDir, existing)
+		return fmt.Errorf("compose path %q already links to %q", linkPath, existing)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("compose path %q already exists: %w", targetDir, err)
+		return fmt.Errorf("compose path %q already exists: %w", linkPath, err)
 	}
-	if err := os.Symlink(sourceDir, targetDir); err != nil {
-		return fmt.Errorf("link compose directory %q: %w", targetDir, err)
+	if err := os.Symlink(storageDir, linkPath); err != nil {
+		return fmt.Errorf("link compose directory %q: %w", linkPath, err)
 	}
 	return nil
 }
 
 // SyncRemoteDir copies a panel Compose directory to the selected remote Docker filesystem.
-func (self ComposeDir) SyncRemoteDir(ctx context.Context, dockerSdk *docker.Client, sourceDir, targetDir string, hostTarget bool, option sourcesync.DirOption) (err error) {
-	if option.Force {
-		if slices.Contains(option.IgnoreEntryList, ".") {
-			return nil
-		}
-		rootDir, _ := self.GetRootPath(dockerSdk.DockerEnv.GetComposeEnvName())
-		taskPath, err := filepath.Rel(rootDir, sourceDir)
-		if err != nil {
-			return err
-		}
-		if taskPath == "." || !filepath.IsLocal(taskPath) {
-			return os.ErrPermission
-		}
+func (self ComposeDir) SyncRemoteDir(dockerSdk *docker.Client, storageDir, workingDir string, option sourcesync.DirOption) (err error) {
+	rootDir, hostDir := self.GetRootPath(dockerSdk.DockerEnv.GetComposeEnvName())
+	taskPath, err := filepath.Rel(rootDir, storageDir)
+	if err != nil {
+		return err
 	}
+	if !filepath.IsLocal(taskPath) || option.DeleteExtra && taskPath == "." {
+		return os.ErrPermission
+	}
+	option.DeleteExtra = option.DeleteExtra && !slices.Contains(option.SkipRemoveEntryList, ".")
+	ctx, cancel := context.WithTimeout(dockerSdk.Ctx, 30*time.Minute)
+	defer cancel()
+	// 与 GetTaskPath 使用相同的映射。只有工作目录不在对应挂载位置时才访问宿主机。
+	if hostDir == "" {
+		hostDir = filepath.ToSlash(rootDir)
+	}
+	remoteDir := workingDir
 	var fileSystem serviceafs.Fs
-	if hostTarget {
-		if !path.IsAbs(targetDir) || path.Clean(targetDir) != targetDir {
-			return fmt.Errorf("invalid remote compose target %q", targetDir)
+	if filepath.ToSlash(workingDir) == path.Join(hostDir, filepath.ToSlash(taskPath)) {
+		remoteDir = path.Join("/", filepath.Base(rootDir), filepath.ToSlash(taskPath))
+		fileSystem, err = (commonlogic.Explorer{}).Afs(ctx,
+			commonlogic.ExplorerMountPoint(commonlogic.ExplorerMountTypeContainer+":"+factor.ExplorerName), dockerSdk,
+		)
+	} else {
+		if !path.IsAbs(workingDir) || path.Clean(workingDir) != workingDir || workingDir == "/" {
+			return fmt.Errorf("invalid remote compose target %q", workingDir)
 		}
 		var hostExplorerName string
 		hostExplorerName, err = factor.NewExplorerHost(dockerSdk, factor.HostCreateOption{})
@@ -226,19 +244,6 @@ func (self ComposeDir) SyncRemoteDir(ctx context.Context, dockerSdk *docker.Clie
 			dockerfs.WithDockerSdk(dockerSdk),
 			dockerfs.WithProxyContainer(hostExplorerName),
 			dockerfs.WithRoot(factor.HostExplorerMountPath),
-		)
-	} else {
-		var relativeDir string
-		relativeDir, err = filepath.Rel(storage.Local{}.GetStorageLocalPath(), sourceDir)
-		if err != nil {
-			return err
-		}
-		if relativeDir == "." || !filepath.IsLocal(relativeDir) {
-			return os.ErrPermission
-		}
-		targetDir = path.Join("/", filepath.ToSlash(relativeDir))
-		fileSystem, err = (commonlogic.Explorer{}).Afs(ctx,
-			commonlogic.ExplorerMountPoint(commonlogic.ExplorerMountTypeContainer+":"+factor.ExplorerName), dockerSdk,
 		)
 	}
 	if err != nil {
@@ -255,7 +260,7 @@ func (self ComposeDir) SyncRemoteDir(ctx context.Context, dockerSdk *docker.Clie
 	}
 	defer func() { err = errors.Join(err, syncService.Close()) }()
 	option.TargetFs = fileSystem
-	return syncService.ByDir(ctx, sourceDir, targetDir, option)
+	return syncService.ByDir(ctx, storageDir, remoteDir, option)
 }
 
 func (self ComposeDir) getDeletePath(composeRow *entity.Compose) (composePath, targetPath, workingDir string, err error) {

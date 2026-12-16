@@ -30,6 +30,7 @@ type ComposeStoreOption struct {
 	Url        string `json:"url,omitempty"`
 	AppName    string `json:"appName,omitempty"`
 	AppVersion string `json:"appVersion,omitempty"`
+	SyncDone   bool   `json:"syncDone,omitempty"` // 普通商店首次部署成功后才停止同步模板。
 }
 
 type ComposeSettingOption struct {

@@ -189,7 +189,6 @@ func (self Compose) Ls() []*compose.ProjectResult {
 		// 面板为了对齐宿主机的目录，实际部署的时候可能 config_files 的路径并不是 /dpanel/compose
 		// 直接使用 Name 到 /dpanel/compose 查找，如果存在，直接将 config_files 重定向到面板路径中
 		// 如果不存在，再直接查找，属于外部任务
-		// 如果不存在，属于 dangling 任务，无法管理
 		tryFind := function.PluckArrayWalk(task.ConfigFileList, func(file string) (string, bool) {
 			return filepath.Join("/dpanel", task.Name, filepath.Base(file)), true
 		})
@@ -280,7 +279,7 @@ func (self Compose) Sync(dockerEnvName string) error {
 		return nil
 	}
 
-	// 扫描不到配置不代表用户要删除任务。保留记录供重新同步或修复，由列表和详情按加载结果判断 dangling。
+	// 扫描不到配置不代表用户要删除任务。保留记录供重新同步或修复。
 	composeList, _ := dao.Compose.Find()
 	for _, dbComposeRow := range composeList {
 		if find, ok := findComposeList[dbComposeRow.Name]; ok && find.Setting.DockerEnvName == dbComposeRow.Setting.DockerEnvName {
@@ -385,8 +384,22 @@ func (self Compose) GetTasker(dockerSdk *docker.Client, dbRow *entity.Compose) (
 	if err != nil {
 		return nil, err
 	}
-	taskEnv := append(make([]types2.EnvItem, 0, len(dbRow.Setting.Environment)), dbRow.Setting.Environment...)
 	task := &compose.Task{ComposeFiles: projectOptions.ConfigPaths}
+	// 先确认主 YAML，避免 .env 解析错误掩盖主文件缺失。
+	fileInfo, err := os.Stat(task.ComposeFiles[0])
+	if errors.Is(err, os.ErrNotExist) {
+		return task, ErrMissingComposeFile
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fileInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("compose file %q is not a regular file", task.ComposeFiles[0])
+	}
+	if fileInfo.Size() == 0 {
+		return task, errors.New("compose file is empty")
+	}
+	taskEnv := append(make([]types2.EnvItem, 0, len(dbRow.Setting.Environment)), dbRow.Setting.Environment...)
 	defaultEnvPath, defaultEnvContent, err := task.GetDefaultEnv()
 	if err != nil {
 		return nil, err
@@ -425,19 +438,6 @@ func (self Compose) GetTasker(dockerSdk *docker.Client, dbRow *entity.Compose) (
 		}
 	}
 	task.Environment = taskEnv
-	fileInfo, err := os.Stat(task.ComposeFiles[0])
-	if errors.Is(err, os.ErrNotExist) {
-		return task, ErrMissingComposeFile
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !fileInfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("compose file %q is not a regular file", task.ComposeFiles[0])
-	}
-	if fileInfo.Size() == 0 {
-		return task, ErrMissingComposeFile
-	}
 	if err := cli.WithEnv(function.PluckArrayWalk(taskEnv, func(item types2.EnvItem) (string, bool) {
 		return fmt.Sprintf("%s=%s", item.Name, item.Value), true
 	}))(projectOptions); err != nil {

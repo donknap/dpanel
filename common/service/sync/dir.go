@@ -16,13 +16,17 @@ import (
 	"github.com/donknap/dpanel/common/service/fs/hostfs"
 )
 
-func (option DirOption) ignoreEntry(name string) bool {
-	return slices.ContainsFunc(option.IgnoreEntryList, func(entry string) bool { return strings.EqualFold(entry, name) })
+func (option DirOption) skipCopyEntry(name string) bool {
+	return slices.ContainsFunc(option.SkipCopyEntryList, func(entry string) bool { return strings.EqualFold(entry, name) })
+}
+
+func (option DirOption) skipRemoveEntry(name string) bool {
+	return slices.ContainsFunc(option.SkipRemoveEntryList, func(entry string) bool { return strings.EqualFold(entry, name) })
 }
 
 // ByDir 将本地目录的内容写入目标，目标文件系统使用其自身的绝对路径。
 func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOption) (err error) {
-	if source == "" || target == "" {
+	if source == "" || target == "" || option.SkipExistingFile && (option.DeleteExtra || option.TargetFs != nil) {
 		return os.ErrInvalid
 	}
 	if err = ctx.Err(); err != nil {
@@ -51,8 +55,7 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 	if rel, err := filepath.Rel(source, workspace); err == nil && filepath.IsLocal(rel) {
 		return os.ErrPermission
 	}
-	targetFs := option.TargetFs
-	if targetFs == nil {
+	if option.TargetFs == nil {
 		if filepath.Clean(target) != target || !filepath.IsAbs(target) && !filepath.IsLocal(target) || target == "." {
 			return os.ErrPermission
 		}
@@ -79,16 +82,22 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 				return fmt.Errorf("sync target overlaps %q", dir)
 			}
 		}
-		if !option.Force {
-			// 同名文件先完整写入再替换，避免写入失败截断原文件。
-			_, err = function.CopyDir(target, source, function.CopyDirOption{Mode: function.CopyModeOverwrite, IgnoreEntryList: option.IgnoreEntryList})
+		if !option.DeleteExtra {
+			mode := function.CopyModeOverwrite
+			if option.SkipExistingFile {
+				mode = function.CopyModeSkip
+			}
+			_, err = function.CopyDir(target, source, function.CopyDirOption{
+				Mode:            mode,
+				IgnoreEntryList: option.SkipCopyEntryList,
+			})
 			return err
 		}
-		targetFs, err = hostfs.New(hostfs.WithRoot(parent))
+		option.TargetFs, err = hostfs.New(hostfs.WithRoot(parent))
 		if err != nil {
 			return err
 		}
-		defer func() { err = errors.Join(err, targetFs.Destroy()) }()
+		defer func() { err = errors.Join(err, option.TargetFs.Destroy()) }()
 		target = "/" + filepath.Base(target)
 	}
 	if !path.IsAbs(target) || path.Clean(target) != target || target == "/" || strings.Contains(target, `\`) {
@@ -97,7 +106,7 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 	current := "/"
 	for _, name := range strings.Split(strings.TrimPrefix(target, "/"), "/") {
 		current = path.Join(current, name)
-		info, _, err := targetFs.LstatIfPossible(current)
+		info, _, err := option.TargetFs.LstatIfPossible(current)
 		if errors.Is(err, os.ErrNotExist) || errdefs.IsNotFound(err) {
 			break
 		}
@@ -114,7 +123,7 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 	}
 	fileList := make([]afs.TransferFile, 0, len(sourceList))
 	for _, entry := range sourceList {
-		if option.ignoreEntry(entry.Name()) {
+		if option.skipCopyEntry(entry.Name()) {
 			continue
 		}
 		if strings.Contains(entry.Name(), `\`) {
@@ -122,9 +131,9 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 		}
 		fileList = append(fileList, afs.TransferFile{Source: filepath.Join(source, entry.Name()), Target: "/" + entry.Name()})
 	}
-	if option.Force {
-		// 远端可能与面板共享存储。先完整读取非保护项，避免清理目标同时失去源内容。
-		var stage string
+	var stage string
+	if option.DeleteExtra {
+		// 远端可能与面板共享存储。先完整读取源目录，避免清理或覆盖目标时失去源内容。
 		stage, err = os.MkdirTemp(workspace, "snapshot-*")
 		if err != nil {
 			return err
@@ -147,34 +156,68 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if err = targetFs.MkdirAll(target, 0755); err != nil {
+	if err = option.TargetFs.MkdirAll(target, 0755); err != nil {
 		return err
 	}
-	if option.Force {
-		entryList, err := targetFs.ReadDir(target)
-		if err != nil {
+	if option.DeleteExtra {
+		// 快照不含跳过复制的入口，一级名称仍以原始源目录为准。
+		if err = option.deleteExtra(ctx, stage, target, sourceList); err != nil {
 			return err
 		}
-		for _, entry := range entryList {
-			name := entry.Name()
-			if option.ignoreEntry(name) && entry.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("cannot protect symbolic link %q", name)
-			}
-			if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.Contains(name, `\`) {
-				return os.ErrPermission
-			}
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	return option.TargetFs.Import(fileList)
+}
+
+func (option DirOption) deleteExtra(ctx context.Context, source, target string, sourceList []os.DirEntry) error {
+	entryList, err := option.TargetFs.ReadDir(target)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entryList {
+		name := entry.Name()
+		if option.skipRemoveEntry(name) && entry.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("cannot skip removal of symbolic link %q", name)
 		}
+		if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.Contains(name, `\`) {
+			return os.ErrPermission
+		}
+	}
+	sourceMap := make(map[string]os.DirEntry, len(sourceList))
+	for _, entry := range sourceList {
+		sourceMap[entry.Name()] = entry
+	}
+	for _, entry := range entryList {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		for _, entry := range entryList {
-			if option.ignoreEntry(entry.Name()) {
-				continue
-			}
-			if err = targetFs.RemoveAll(path.Join(target, entry.Name())); err != nil {
+		name := entry.Name()
+		if option.skipRemoveEntry(name) {
+			continue
+		}
+		targetPath := path.Join(target, name)
+		sourceEntry, ok := sourceMap[name]
+		if !ok {
+			if err = option.TargetFs.RemoveAll(targetPath); err != nil {
 				return err
 			}
+			continue
+		}
+		if !entry.IsDir() || entry.Mode()&os.ModeSymlink != 0 || !sourceEntry.IsDir() || option.skipCopyEntry(name) {
+			continue
+		}
+		sourcePath := filepath.Join(source, name)
+		childList, err := os.ReadDir(sourcePath)
+		if err != nil {
+			return err
+		}
+		// 排除规则只匹配同步根目录的一级入口。
+		childOption := DirOption{TargetFs: option.TargetFs}
+		if err = childOption.deleteExtra(ctx, sourcePath, targetPath, childList); err != nil {
+			return err
 		}
 	}
-	return targetFs.Import(fileList)
+	return nil
 }

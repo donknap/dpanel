@@ -143,7 +143,7 @@ func (self *ComposeBackup) Restore() error {
 	if self.composeRow.ID > 0 {
 		composeRow.ID = self.composeRow.ID
 		composeRow.Setting.RunName = self.runName
-		composeRow.Setting.Dangling = self.fileList[1].FileInfo == nil || self.fileList[1].FileInfo.Size() == 0
+		composeRow.Setting.Dangling = self.fileList[1].FileInfo == nil
 		if err = dao.Compose.Save(composeRow); err != nil {
 			return fmt.Errorf("restore compose backup %q: %w", self.Id, err)
 		}

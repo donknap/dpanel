@@ -271,6 +271,7 @@ func (self Setting) Delete(http *gin.Context) {
 func (self Home) NotificationEmailTest(http *gin.Context) {
 	type ParamsValidate struct {
 		EmailServer *accessor.NotificationEmailServer `json:"emailServer" binding:"required"`
+		Target      string                            `json:"target" binding:"omitempty,email"`
 		Subject     string                            `json:"subject" binding:"required"`
 		Content     string                            `json:"content" binding:"required"`
 	}
@@ -278,7 +279,10 @@ func (self Home) NotificationEmailTest(http *gin.Context) {
 	if !self.Validate(http, &params) {
 		return
 	}
-	err := logic.Notice{}.Send(params.EmailServer, params.EmailServer.Email, params.Subject, params.Content)
+	if params.Target == "" {
+		params.Target = params.EmailServer.Email
+	}
+	err := logic.Notice{}.Send(params.EmailServer, params.Target, params.Subject, params.Content)
 	if err != nil {
 		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageSettingBasicEmailInvalid, err.Error()), 500)
 		return

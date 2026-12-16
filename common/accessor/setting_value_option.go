@@ -160,10 +160,11 @@ type Login struct {
 }
 
 type NotificationEmailServer struct {
-	Host  string `json:"host,omitempty" binding:"required"`
-	Port  int    `json:"port,omitempty" binding:"required"`
-	Email string `json:"email,omitempty" binding:"required"`
-	Code  string `json:"code,omitempty" binding:"required"`
+	Host     string `json:"host,omitempty" binding:"required"`
+	Port     int    `json:"port,omitempty" binding:"required"`
+	Username string `json:"username,omitempty"`
+	Email    string `json:"email,omitempty" binding:"required"`
+	Code     string `json:"code,omitempty" binding:"required"`
 }
 
 type Notification struct {
