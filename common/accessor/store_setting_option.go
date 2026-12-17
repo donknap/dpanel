@@ -25,6 +25,7 @@ type StoreAppDetail struct {
 }
 
 type StoreAppEntryItem struct {
+	Name  string            `json:"name,omitempty" yaml:"name"`
 	Title map[string]string `json:"title" yaml:"title"`
 	Type  string            `json:"type" yaml:"type"`
 	Url   string            `json:"url" yaml:"entry"`

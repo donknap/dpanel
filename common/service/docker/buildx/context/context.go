@@ -37,6 +37,8 @@ type Result struct {
 type CreateOption struct {
 	Config *string
 	Proxy  string
+	// nil 沿用原有重建判断，空数组要求重建并恢复自动检测。
+	Platform []string
 }
 
 type RemoveOption struct {
@@ -152,7 +154,7 @@ func Create(sdk *docker.Client, option CreateOption) (err error) {
 	if err != nil {
 		return err
 	}
-	if builderExists && (!target.Exists || option.Config == nil) {
+	if builderExists && (!target.Exists || (option.Config == nil && option.Platform == nil)) {
 		if _, err = self.runBuildx("inspect", "--bootstrap", self.builderName); err != nil {
 			return err
 		}
@@ -163,7 +165,7 @@ func Create(sdk *docker.Client, option CreateOption) (err error) {
 		if !target.Exists {
 			return fmt.Errorf("buildkit container %q is unavailable", target.Name)
 		}
-		if option.Config == nil {
+		if option.Config == nil && option.Platform == nil {
 			return nil
 		}
 	}
@@ -172,14 +174,18 @@ func Create(sdk *docker.Client, option CreateOption) (err error) {
 		if err != nil {
 			return err
 		}
-		if option.Config == nil || (*option.Config == previousConfig && option.Proxy == target.Proxy) {
+		if option.Config == nil {
+			option.Config = &previousConfig
+			option.Proxy = target.Proxy
+		}
+		if option.Platform == nil && *option.Config == previousConfig && option.Proxy == target.Proxy {
 			if !builderExists {
-				return self.create(previousConfig, target.Proxy)
+				return self.create(option)
 			}
 			_, err = self.runBuildx("inspect", "--bootstrap", self.builderName)
 			return err
 		}
-		previousProxy := target.Proxy
+		previous := CreateOption{Config: &previousConfig, Proxy: target.Proxy}
 		if err = self.remove(removeOption{Force: true, Builder: builderExists, Container: true}); err != nil {
 			return err
 		}
@@ -190,25 +196,24 @@ func Create(sdk *docker.Client, option CreateOption) (err error) {
 			if cleanupErr := self.remove(removeOption{Force: true, Builder: true, Container: true}); cleanupErr != nil {
 				err = errors.Join(err, fmt.Errorf("clean up failed buildx builder: %w", cleanupErr))
 			}
-			if restoreErr := self.create(previousConfig, previousProxy); restoreErr != nil {
+			if restoreErr := self.create(previous); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("restore previous buildx builder: %w", restoreErr))
 			}
 		}()
-		return self.create(*option.Config, option.Proxy)
+		return self.create(option)
 	}
-	content := option.Config
-	if content == nil {
+	if option.Config == nil {
 		saved, err := os.ReadFile(self.configPath)
 		switch {
 		case err == nil:
 			config := string(saved)
-			content = &config
+			option.Config = &config
 		case errors.Is(err, os.ErrNotExist):
 			config, err := self.defaultConfig()
 			if err != nil {
 				return err
 			}
-			content = &config
+			option.Config = &config
 		default:
 			return err
 		}
@@ -218,10 +223,10 @@ func Create(sdk *docker.Client, option CreateOption) (err error) {
 			return err
 		}
 	}
-	return self.create(*content, option.Proxy)
+	return self.create(option)
 }
 
-func (self *contextService) create(config, proxy string) (err error) {
+func (self *contextService) create(option CreateOption) (err error) {
 	configDir := filepath.Dir(self.configPath)
 	if err = os.MkdirAll(configDir, 0700); err != nil {
 		return err
@@ -235,7 +240,7 @@ func (self *contextService) create(config, proxy string) (err error) {
 		_ = configFile.Close()
 		return err
 	}
-	if _, err = configFile.WriteString(config); err != nil {
+	if _, err = configFile.WriteString(*option.Config); err != nil {
 		_ = configFile.Close()
 		return err
 	}
@@ -243,8 +248,11 @@ func (self *contextService) create(config, proxy string) (err error) {
 		return err
 	}
 	args := []string{"create", "--name", self.builderName, "--driver", "docker-container", "--driver-opt", "network=host", "--buildkitd-config", configFile.Name()}
-	if proxy != "" {
-		args = append(args, "--driver-opt", "env.HTTP_PROXY="+proxy, "--driver-opt", "env.HTTPS_PROXY="+proxy)
+	if option.Proxy != "" {
+		args = append(args, "--driver-opt", "env.HTTP_PROXY="+option.Proxy, "--driver-opt", "env.HTTPS_PROXY="+option.Proxy)
+	}
+	if len(option.Platform) > 0 {
+		args = append(args, "--platform", strings.Join(option.Platform, ","))
 	}
 	args = append(args, "--bootstrap", self.name)
 	if _, err = self.runBuildx(args...); err != nil {

@@ -318,7 +318,6 @@ func (self Store) Sync(http *gin.Context) {
 	}
 
 	var appList []accessor.StoreAppDetail
-	var syncSourceURL string
 	for _, address := range sourceList {
 		if err = http.Request.Context().Err(); err != nil {
 			break
@@ -338,7 +337,6 @@ func (self Store) Sync(http *gin.Context) {
 		}
 		appList, err = source.Sync(http.Request.Context(), address)
 		if err == nil {
-			syncSourceURL = address
 			break
 		}
 		if sourcesync.IsGit(address) && strings.Contains(err.Error(), "early EOF") {
@@ -349,22 +347,6 @@ func (self Store) Sync(http *gin.Context) {
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
-	}
-
-	storePath := function.SafePathJoin(storage.Local{}.GetStorePath(), storeRow.Name)
-	release, err := sourcesync.Release(http.Request.Context(), syncSourceURL, storePath)
-	if err != nil {
-		slog.Warn("store sync release lookup failed", "name", storeRow.Name, "error", err)
-	} else {
-		storeRow.Setting.Release = release
-		if err = dao.Store.Save(storeRow); err != nil {
-			slog.Warn("store sync release save failed", "name", storeRow.Name, "error", err)
-		}
-	}
-	if sourcesync.IsGit(syncSourceURL) {
-		if err := os.RemoveAll(filepath.Join(storePath, ".git")); err != nil {
-			slog.Warn("store sync Git directory cleanup failed", "name", storeRow.Name, "error", err)
-		}
 	}
 
 	self.JsonResponseWithoutError(http, gin.H{

@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"io"
 
 	containertypes "github.com/docker/docker/api/types/container"
 	dockerclient "github.com/docker/docker/client"
@@ -27,6 +28,11 @@ func WithArgs(args ...string) Option {
 
 func WithEnv(env []string) Option {
 	return func(self *Container) error { self.env = append(self.env, env...); return nil }
+}
+
+// WithPipeStderr 将管道命令的 stderr 单独写出，默认合并到管道输出。
+func WithPipeStderr(writer io.Writer) Option {
+	return func(self *Container) error { self.pipeStderr = writer; return nil }
 }
 
 func WithCtx(ctx context.Context) Option {

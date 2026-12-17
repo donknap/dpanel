@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -40,6 +41,10 @@ func (self Container) GetStatInfo(http *gin.Context) {
 		Filters: filters.NewArgs(filters.Arg(docker.ContainerFilterID, params.Id)),
 	})
 	if err != nil {
+		if progress.Context().Err() == context.Canceled {
+			self.JsonSuccessResponse(http)
+			return
+		}
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}

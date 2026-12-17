@@ -105,6 +105,7 @@ func (self StaticFs) Open(name string) (http.File, error) {
 		for _, v := range []string{
 			"/dpanel/api", "/dpanel/ws",
 			"/dpanel/ui", "/dpanel/static",
+			"/dpanel/plugin/proxy",
 		} {
 			content = bytes.ReplaceAll(content, []byte(v), []byte(function.RouterUri(v)))
 		}

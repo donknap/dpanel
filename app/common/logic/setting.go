@@ -286,6 +286,9 @@ func (self Setting) GetByKey(group, name string, value interface{}) (exists bool
 			if setting.Value.TwoFa != nil {
 				exists = true
 				*v = *setting.Value.TwoFa
+				if _, safeMode := storage.Cache.Get(storage.CacheKeySafeMode); safeMode {
+					v.Enable = false
+				}
 			}
 		case *accessor.Passkey:
 			if setting.Value.Passkey != nil {

@@ -157,8 +157,9 @@ func (self ImageBuildx) GetContext(http *gin.Context) {
 
 func (self ImageBuildx) CreateContext(http *gin.Context) {
 	type ParamsValidate struct {
-		Config *string `json:"config"`
-		Proxy  string  `json:"proxy"`
+		Config   *string  `json:"config"`
+		Proxy    string   `json:"proxy"`
+		Platform []string `json:"platform"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
@@ -175,7 +176,11 @@ func (self ImageBuildx) CreateContext(http *gin.Context) {
 		return
 	}
 	defer builder.Close()
-	if err := builder.Create(buildx.CreateOption{Config: params.Config, Proxy: params.Proxy}); err != nil {
+	if err := builder.Create(buildx.CreateOption{
+		Config:   params.Config,
+		Proxy:    params.Proxy,
+		Platform: params.Platform,
+	}); err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}

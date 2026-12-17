@@ -60,6 +60,7 @@ type Container struct {
 	mu            sync.Mutex
 	response      *dockertypes.HijackedResponse
 	option        containertypes.ExecOptions
+	pipeStderr    io.Writer
 	execID        string
 }
 
@@ -139,12 +140,20 @@ func (self *Container) runInPip(withInput bool) (*pipeReader, error) {
 	go func() {
 		defer response.Close()
 		var stderr bytes.Buffer
-		_, err := stdcopy.StdCopy(writer, io.MultiWriter(writer, &stderr), response.Reader)
+		stderrWriter := self.pipeStderr
+		if stderrWriter == nil {
+			stderrWriter = io.MultiWriter(writer, &stderr)
+		}
+		_, err := stdcopy.StdCopy(writer, stderrWriter, response.Reader)
 		if err == nil {
 			var status containertypes.ExecInspect
 			status, err = self.client.ContainerExecInspect(self.ctx, created.ID)
 			if err == nil && status.ExitCode != 0 {
-				err = fmt.Errorf("container command exited with code %d: %s", status.ExitCode, stderr.String())
+				if self.pipeStderr == nil {
+					err = fmt.Errorf("container command exited with code %d: %s", status.ExitCode, stderr.String())
+				} else {
+					err = fmt.Errorf("container command exited with code %d", status.ExitCode)
+				}
 			}
 		}
 		_ = writer.CloseWithError(err)

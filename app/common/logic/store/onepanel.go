@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/donknap/dpanel/common/accessor"
@@ -87,6 +88,18 @@ func (self OnePanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Sto
 	if err != nil {
 		return nil, err
 	}
+	release, err := sourcesync.Release(ctx, sourceURL, stagePath)
+	if err != nil {
+		slog.Warn("store sync release lookup failed", "name", self.row.Name, "error", err)
+		release = self.row.Setting.Release
+	} else if strings.TrimSpace(release) == "" {
+		release = self.row.Setting.Release
+	}
+	if sourcesync.IsGit(sourceURL) {
+		if err := os.RemoveAll(filepath.Join(stagePath, ".git")); err != nil {
+			slog.Warn("store sync Git directory cleanup failed", "name", self.row.Name, "error", err)
+		}
+	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -103,7 +116,10 @@ func (self OnePanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Sto
 		}
 		return nil, err
 	}
+	previousRelease := self.row.Setting.Release
+	self.row.Setting.Release = release
 	if err = self.saveList(appList); err != nil {
+		self.row.Setting.Release = previousRelease
 		return nil, err
 	}
 	return appList, nil

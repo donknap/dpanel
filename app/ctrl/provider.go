@@ -42,4 +42,5 @@ func (provider Provider) Command(console console.Console) {
 	console.RegisterCommand(new(system.Notice))
 	console.RegisterCommand(new(system.Prune))
 	console.RegisterCommand(new(system.Reset))
+	console.RegisterCommand(new(system.SafeMode))
 }

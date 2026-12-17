@@ -26,18 +26,19 @@ import (
 
 type DPanel struct{ source }
 
+type dpanelStoreApp struct {
+	Name      string `yaml:"name"`
+	Bootstrap string `yaml:"bootstrap"`
+	Prebuild  bool   `yaml:"prebuild"`
+}
+
 type dpanelManifest struct {
-	Version string `yaml:"version"`
-	Plugin  struct {
+	Plugin struct {
 		Name        string            `yaml:"name"`
 		Version     string            `yaml:"version"`
 		Title       map[string]string `yaml:"title"`
 		TagList     []string          `yaml:"tags"`
 		DefaultLang string            `yaml:"defaultLang"`
-		Package     struct {
-			Prebuild bool `yaml:"prebuild"`
-		} `yaml:"package"`
-		Bootstrap   string            `yaml:"bootstrap"`
 		Logo        string            `yaml:"logo"`
 		Description map[string]string `yaml:"description"`
 		Readme      map[string]string `yaml:"readme"`
@@ -61,9 +62,7 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 		return nil, os.ErrPermission
 	}
 	storeRootPath := function.SafePathJoin(storage.Local{}.GetStorePath(), storeRow.Name)
-	appList := make([]accessor.StoreAppDetail, 0)
-	var err error
-	if err = os.MkdirAll(storage.Local{}.GetStorePath(), 0755); err != nil {
+	if err := os.MkdirAll(storage.Local{}.GetStorePath(), 0755); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(self.tempPath, 0700); err != nil {
@@ -96,7 +95,8 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 	stagePath := filepath.Join(stageRoot, storeRow.Name)
 	if sourcesync.IsGit(sourceURL) {
 		err = syncService.ByGit(ctx, sourceURL, stagePath, sourcesync.GitOption{
-			MaxBytes: 100 << 20,
+			RemoveGit: true,
+			MaxBytes:  100 << 20,
 		})
 	} else if sourceURL == define.StoreSystemPluginZipURL {
 		err = syncService.ByZip(ctx, sourceURL, stagePath, sourcesync.ZipOption{})
@@ -111,8 +111,8 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 			Platform:     v1.Platform{OS: "linux", Architecture: "amd64"},
 			DockerClient: self.dockerClient,
 			ExpectedLabels: map[string]string{
-				"com.dpanel.plugin.source": repositoryURL,
-				"com.dpanel.plugin.root":   "/",
+				"com.dpanel.store.source": repositoryURL,
+				"com.dpanel.store.root":   "/",
 			},
 		})
 	} else {
@@ -121,23 +121,13 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 	if err != nil {
 		return nil, err
 	}
-	candidate := self
-	candidate.path = stagePath
-	appList, err = candidate.GetList()
+	appList, release, err := self.readStore(stagePath)
 	if err != nil {
 		return nil, err
 	}
-	if sourceURL == define.StoreSystemPluginBetaImage {
-		// beta 商店只发布源码，不提供对应的预构建运行镜像。
-		for _, app := range appList {
-			for key, version := range app.Version {
-				version.Prebuild = false
-				app.Version[key] = version
-			}
-		}
-	}
-	if sourceURL == define.StoreSystemPluginZipURL && len(appList) == 0 {
-		return nil, fmt.Errorf("plugin store ZIP contains no plugins")
+	if release == "" {
+		slog.Warn("manifest.yaml: missing repository.release", "name", storeRow.Name)
+		release = storeRow.Setting.Release
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
@@ -151,17 +141,20 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 	previousAppList := storeRow.Setting.Apps
 	previousTotal := storeRow.Setting.Total
 	previousUpdatedAt := storeRow.Setting.UpdatedAt
+	previousRelease := storeRow.Setting.Release
 	err = os.Rename(stagePath, storeRootPath)
 	if err == nil {
 		storeRow.Setting.Apps = appList
 		storeRow.Setting.Total = len(appList)
 		storeRow.Setting.UpdatedAt = time.Now().Unix()
+		storeRow.Setting.Release = release
 		err = dao.Store.Save(storeRow)
 	}
 	if err != nil {
 		storeRow.Setting.Apps = previousAppList
 		storeRow.Setting.Total = previousTotal
 		storeRow.Setting.UpdatedAt = previousUpdatedAt
+		storeRow.Setting.Release = previousRelease
 		if restoreErr := os.Rename(storeRootPath, stagePath); restoreErr != nil && !errors.Is(restoreErr, os.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("store recovery directory %s: %w", stageRoot, restoreErr))
 			stageRoot = ""
@@ -175,42 +168,75 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 }
 
 func (self DPanel) GetList() ([]accessor.StoreAppDetail, error) {
-	storePath := self.path
-	directoryList, err := os.ReadDir(storePath)
-	if err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(storePath)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	appList := make([]accessor.StoreAppDetail, 0)
-	for _, directory := range directoryList {
-		if !directory.IsDir() || !function.IsSafeString(directory.Name(), function.StringRuleName) {
-			continue
-		}
-		appRoot, err := root.OpenRoot(directory.Name())
-		if err != nil {
-			return nil, err
-		}
-		app, err := self.readApp(appRoot, directory.Name())
-		_ = appRoot.Close()
-		if err != nil {
-			return nil, fmt.Errorf("store app %s: %w", directory.Name(), err)
-		}
-		if app != nil {
-			appList = append(appList, *app)
-		}
-	}
-	return appList, nil
+	appList, _, err := self.readStore(self.path)
+	return appList, err
 }
 
-func (self DPanel) readApp(appRoot *os.Root, appName string) (*accessor.StoreAppDetail, error) {
-	info, err := appRoot.Lstat("manifest.yaml")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+func (self DPanel) readStore(storePath string) ([]accessor.StoreAppDetail, string, error) {
+	root, err := os.OpenRoot(storePath)
+	if err != nil {
+		return nil, "", err
 	}
+	defer root.Close()
+	info, err := root.Lstat("manifest.yaml")
+	if err != nil {
+		return nil, "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return nil, "", errors.New("invalid repository manifest.yaml")
+	}
+	content, err := root.ReadFile("manifest.yaml")
+	if err != nil {
+		return nil, "", err
+	}
+	var manifest struct {
+		Repository struct {
+			Release string `yaml:"release"`
+		} `yaml:"repository"`
+		AppList []dpanelStoreApp `yaml:"apps"`
+	}
+	if err = yaml.Unmarshal(content, &manifest); err != nil {
+		return nil, "", fmt.Errorf("manifest.yaml: %w", err)
+	}
+	if len(manifest.AppList) == 0 {
+		return nil, "", errors.New("manifest.yaml: no store apps")
+	}
+	appList := make([]accessor.StoreAppDetail, 0, len(manifest.AppList))
+	appNameMap := make(map[string]struct{}, len(manifest.AppList))
+	for index, item := range manifest.AppList {
+		if !function.IsSafeString(item.Name, function.StringRuleName) || strings.TrimSpace(item.Name) != item.Name {
+			return nil, "", fmt.Errorf("manifest.yaml: apps[%d]: invalid name", index)
+		}
+		if _, ok := appNameMap[item.Name]; ok {
+			return nil, "", fmt.Errorf("manifest.yaml: duplicate app %q", item.Name)
+		}
+		appNameMap[item.Name] = struct{}{}
+		if item.Bootstrap != "" && item.Bootstrap != "compose" {
+			return nil, "", fmt.Errorf("manifest.yaml: app %s: unsupported bootstrap %q", item.Name, item.Bootstrap)
+		}
+		app, err := self.readApp(root, item)
+		if err != nil {
+			return nil, "", fmt.Errorf("store app %s: %w", item.Name, err)
+		}
+		appList = append(appList, *app)
+	}
+	return appList, strings.TrimSpace(manifest.Repository.Release), nil
+}
+
+func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.StoreAppDetail, error) {
+	info, err := root.Lstat(storeApp.Name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("invalid store app directory")
+	}
+	appRoot, err := root.OpenRoot(storeApp.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer appRoot.Close()
+	info, err = appRoot.Lstat("manifest.yaml")
 	if err != nil {
 		return nil, err
 	}
@@ -226,8 +252,8 @@ func (self DPanel) readApp(appRoot *os.Root, appName string) (*accessor.StoreApp
 		return nil, fmt.Errorf("manifest.yaml: %w", err)
 	}
 	plugin := manifest.Plugin
-	if manifest.Version != "1.0" || plugin.Name != appName || plugin.Version == "" || plugin.Bootstrap != "compose" {
-		return nil, errors.New("invalid plugin manifest")
+	if plugin.Name != storeApp.Name || plugin.Version == "" {
+		return nil, errors.New("invalid plugin manifest name or version")
 	}
 	if plugin.DefaultLang == "" {
 		plugin.DefaultLang = "zh"
@@ -272,14 +298,26 @@ func (self DPanel) readApp(appRoot *os.Root, appName string) (*accessor.StoreApp
 		}
 		environment = append(environment, item)
 	}
+	entryNameMap := make(map[string]struct{}, len(manifest.Entry))
 	for index, entry := range manifest.Entry {
 		if len(entry.Title) == 0 || strings.TrimSpace(entry.Type) == "" || strings.TrimSpace(entry.Url) == "" {
 			return nil, fmt.Errorf("view[%d]: missing title, type or entry", index)
 		}
+		// 旧版直连入口没有名称，不参与面板代理路由。
+		if entry.Name == "" && (strings.HasPrefix(entry.Url, "http://") || strings.HasPrefix(entry.Url, "https://")) {
+			continue
+		}
+		if !function.IsSafeString(entry.Name, function.StringRuleName) || strings.TrimSpace(entry.Name) != entry.Name {
+			return nil, fmt.Errorf("view[%d]: invalid name", index)
+		}
+		if _, ok := entryNameMap[entry.Name]; ok {
+			return nil, fmt.Errorf("view[%d]: duplicate name %q", index, entry.Name)
+		}
+		entryNameMap[entry.Name] = struct{}{}
 	}
 	title := plugin.Title[plugin.DefaultLang]
 	if title == "" {
-		title = appName
+		title = plugin.Name
 	}
 	info, err = appRoot.Lstat("docker-compose.yaml")
 	if err != nil {
@@ -288,11 +326,11 @@ func (self DPanel) readApp(appRoot *os.Root, appName string) (*accessor.StoreApp
 	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
 		return nil, errors.New("invalid docker-compose.yaml")
 	}
-	appPath := path.Join(self.row.Name, appName)
+	appPath := path.Join(self.row.Name, plugin.Name)
 	// 清单的本地文件相对应用目录；静态文件路由使用相对商店根目录的路径。
 	fileReference := func(scheme, fileName string) string {
 		if !fs.ValidPath(fileName) || fileName == "." || strings.ContainsAny(fileName, `\:`) {
-			slog.Warn("store app invalid display file path", "app", appName, "scheme", scheme)
+			slog.Warn("store app invalid display file path", "app", plugin.Name, "scheme", scheme)
 			return ""
 		}
 		address := url.URL{Path: path.Join(appPath, fileName)}
@@ -307,7 +345,7 @@ func (self DPanel) readApp(appRoot *os.Root, appName string) (*accessor.StoreApp
 		}
 	}
 	app := &accessor.StoreAppDetail{
-		Name:         appName,
+		Name:         plugin.Name,
 		Title:        title,
 		Titles:       plugin.Title,
 		Tag:          plugin.TagList,
@@ -317,7 +355,7 @@ func (self DPanel) readApp(appRoot *os.Root, appName string) (*accessor.StoreApp
 		Version: map[string]accessor.StoreAppVersionItem{
 			plugin.Version: {
 				Name:        plugin.Version,
-				Prebuild:    plugin.Package.Prebuild,
+				Prebuild:    storeApp.Prebuild,
 				Environment: environment,
 				Entry:       manifest.Entry,
 				ComposeFile: path.Join(appPath, "docker-compose.yaml"),

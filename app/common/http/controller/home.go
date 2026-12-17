@@ -839,6 +839,10 @@ func (self Home) GetStatList(http *gin.Context) {
 	dockerData, err := collector.ReadDockerStat(readerCtx, sdk)
 	if err != nil {
 		stopSDKCancel()
+		if readerCtx.Err() == context.Canceled {
+			self.JsonResponseWithoutError(http, nil)
+			return
+		}
 		progress.Close()
 		self.JsonResponseWithError(http, err, 500)
 		return
@@ -849,6 +853,9 @@ func (self Home) GetStatList(http *gin.Context) {
 		systemData = make(chan statLogic.SystemStatFrame)
 		go func(result chan<- statLogic.SystemStatFrame) {
 			if err := collector.ReadSystemStat(readerCtx, sdk, result); err != nil {
+				if readerCtx.Err() == context.Canceled {
+					return
+				}
 				errChan <- err
 			}
 		}(systemData)

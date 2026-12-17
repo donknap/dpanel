@@ -32,6 +32,7 @@ var (
 	CacheKeyDockerContainerRuntime        = "docker:container:runtime:%s:%s"
 	CacheKeyAgentLock                     = "agent:lock:%s"
 	CacheKeyConsoleData                   = "console:data:%s" // 用于脚本存储一些自定义数据
+	CacheKeySafeMode                      = fmt.Sprintf(CacheKeyConsoleData, "safeMode")
 	CacheKeyDockerEventJob                = "docker:event:%s:%s"
 	CacheKeyRsaKey                        = "rsa:key"
 	CacheKeyRsaPub                        = "rsa:pub"
