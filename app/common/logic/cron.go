@@ -282,6 +282,10 @@ rm -f /{{ .scriptName }}'
 func (self Cron) scriptTemplate(params *scriptTemplateParams) (string, error) {
 	buffer := new(bytes.Buffer)
 	tmpl := template.Must(template.New("docker-exec-script").Parse(scriptTemplateStr))
-	err := tmpl.Execute(buffer, function.StructToMap(params))
+	// The script is embedded in a single-quoted sh -c argument, so any single
+	// quote in it must be written as '\'' or it ends the quoting early.
+	quoted := *params
+	quoted.ScriptContent = strings.ReplaceAll(params.ScriptContent, "'", `'\''`)
+	err := tmpl.Execute(buffer, function.StructToMap(&quoted))
 	return buffer.String(), err
 }
