@@ -99,7 +99,8 @@ func (provider *Provider) Register(httpServer *httpserver.Server) {
 		cors.POST("/common/store/deploy", controller.Store{}.Deploy)
 
 		cors.POST("/common/plugin/get-list", controller.Plugin{}.GetList)
-		engine.Any(function.RouterUri(common.PluginProxyRoute), controller.Plugin{}.Proxy)
+		cors.POST("/common/plugin/prepare", controller.Plugin{}.Prepare)
+		engine.Any(function.RouterRootPlugin()+"/:pluginName/:entryName/*path", controller.Plugin{}.Proxy)
 
 		engine.StaticFS("/dpanel/static/store/file", http.FS(logic.StoreLogoFileSystem{}))
 

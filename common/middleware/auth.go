@@ -47,19 +47,26 @@ func (self AuthMiddleware) Process(http *gin.Context) {
 	currentUrlPath := http.Request.URL.Path
 	apiPath := strings.TrimPrefix(currentUrlPath, function.RouterRootApi())
 	if function.InArray(anonymousApiPaths, apiPath) ||
-		(!strings.HasPrefix(currentUrlPath, function.RouterRootApi()) && !strings.HasPrefix(currentUrlPath, function.RouterRootWs())) {
+		(!strings.HasPrefix(currentUrlPath, function.RouterRootApi()) &&
+			!strings.HasPrefix(currentUrlPath, function.RouterRootWs()) &&
+			!strings.HasPrefix(currentUrlPath, function.RouterRootPlugin()+"/")) {
 		http.Next()
 		return
 	}
 
-	authToken := http.GetHeader("X-DPanel-Authorization")
+	authToken := http.GetHeader(define.AuthTokenName)
 	if authToken == "" {
-		authToken = http.GetHeader("Authorization")
+		if cookie, err := http.Request.Cookie(define.AuthTokenName); err == nil && cookie.Value != "" {
+			authToken = "Bearer " + cookie.Value
+		}
 	}
 	if authToken == "" {
 		if queryToken := http.Query("token"); queryToken != "" {
 			authToken = "Bearer " + queryToken
 		}
+	}
+	if authToken == "" {
+		authToken = http.GetHeader("Authorization")
 	}
 
 	if authToken == "" {
@@ -68,8 +75,8 @@ func (self AuthMiddleware) Process(http *gin.Context) {
 		return
 	}
 	authLog := slog.With("url", currentUrlPath, "peerAddr", http.Request.RemoteAddr, "reportedClientIP", http.ClientIP())
-	authCode := strings.Split(authToken, "Bearer ")
-	if len(authCode) != 2 {
+	authCode, ok := strings.CutPrefix(authToken, "Bearer ")
+	if !ok {
 		authLog.Debug("auth middleware", "reason", "authorization is not in Bearer format")
 		self.JsonResponseWithError(http, ErrLogin, 401)
 		http.AbortWithStatus(401)
@@ -77,7 +84,7 @@ func (self AuthMiddleware) Process(http *gin.Context) {
 	}
 
 	myUserInfo := logic.UserInfo{}
-	token, err := jwt.ParseWithClaims(authCode[1], &myUserInfo, func(t *jwt.Token) (interface{}, error) {
+	token, err := jwt.ParseWithClaims(authCode, &myUserInfo, func(t *jwt.Token) (interface{}, error) {
 		var rsaKeyContent []byte
 		if v, ok := storage.Cache.Get(storage.CacheKeyRsaKey); ok {
 			rsaKeyContent = v.([]byte)

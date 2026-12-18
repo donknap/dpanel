@@ -26,6 +26,7 @@ import (
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/donknap/dpanel/common/types/event"
 	"github.com/gin-gonic/gin"
+	"github.com/patrickmn/go-cache"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"gorm.io/datatypes"
@@ -46,6 +47,8 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 	type ParamsValidate struct {
 		Md5                    string `json:"md5" binding:"required"`
 		ImageName              string `json:"imageName"`
+		PullImage              *bool  `json:"pullImage"` // 未传时沿用不依赖拉取结果的重建流程
+		Message                string `json:"message"`
 		EnableBak              bool   `json:"enableBak"`
 		EnableResetImageConfig bool   `json:"enableResetImageConfig"` // 重置镜像内的配置
 	}
@@ -67,6 +70,7 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageContainerUpgradeDPanel), 500)
 		return
 	}
+
 	upgradeMutex := storage.NewMutex(fmt.Sprintf(
 		storage.CacheKeyContainerUpgradeContainerLock,
 		dockerClient.Name,
@@ -77,6 +81,38 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 		return
 	}
 	defer upgradeMutex.Unlock()
+
+	var errorPullImage, errorUpgrade string
+	var containerID string
+	defer func() {
+		// 退出时读取最新检测结果，避免用更新开始时的旧记录覆盖期间的检测。
+		cacheKey := fmt.Sprintf(storage.CacheKeyContainerUpgradeCheck, dockerClient.Name, containerInfo.ID)
+		cached, ok := storage.LoadCache[logic.ContainerUpgradeCheckResult](cacheKey)
+		if containerID != "" && containerID != containerInfo.ID {
+			// 替换或回退后，旧容器只保留自身的检测结果。
+			if cached.ErrorUpgrade != "" || cached.ErrorPullImage != "" {
+				cached.ErrorUpgrade, cached.ErrorPullImage = "", ""
+				storage.Cache.Set(cacheKey, cached, cache.NoExpiration)
+			}
+			cacheKey = fmt.Sprintf(storage.CacheKeyContainerUpgradeCheck, dockerClient.Name, containerID)
+			cached, ok = storage.LoadCache[logic.ContainerUpgradeCheckResult](cacheKey)
+		}
+		if ok || errorUpgrade != "" || errorPullImage != "" {
+			cached.ErrorUpgrade = errorUpgrade
+			cached.ErrorPullImage = errorPullImage
+			storage.Cache.Set(cacheKey, cached, cache.NoExpiration)
+		}
+	}()
+
+	if params.PullImage != nil && !*params.PullImage {
+		errorPullImage = params.Message
+		if strings.TrimSpace(errorPullImage) == "" {
+			errorPullImage = "image pull failed"
+		}
+		self.JsonResponseWithError(http, errors.New(errorPullImage), 500)
+		return
+	}
+
 	startContainer := containerInfo.State != nil && containerInfo.State.Running
 	progressSteps := []string{define.ContainerUpgradeStepCreate}
 	if startContainer {
@@ -99,7 +135,9 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 	notifyProgress()
 
 	if containerInfo.Config == nil || containerInfo.HostConfig == nil {
-		self.JsonResponseWithError(http, errors.New("container inspect info is incomplete"), 500)
+		err = errors.New("container inspect info is incomplete")
+		errorUpgrade = err.Error()
+		self.JsonResponseWithError(http, err, 500)
 		return
 	}
 	imageName := params.ImageName
@@ -121,6 +159,7 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 	}
 	containerBuilder, err := builder.New(dockerClient, options...)
 	if err != nil {
+		errorUpgrade = err.Error()
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
@@ -131,6 +170,7 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 		progressCurrent++
 		notifyProgress()
 		if err = dockerClient.Client.ContainerStop(dockerClient.Ctx, containerInfo.ID, container.StopOptions{}); err != nil {
+			errorUpgrade = err.Error()
 			self.JsonResponseWithError(http, err, 500)
 			return
 		}
@@ -141,12 +181,15 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 					break
 				}
 				if err != nil {
+					errorUpgrade = err.Error()
 					self.JsonResponseWithError(http, err, 500)
 					return
 				}
 				select {
 				case <-dockerClient.Ctx.Done():
-					self.JsonResponseWithError(http, dockerClient.Ctx.Err(), 500)
+					err = dockerClient.Ctx.Err()
+					errorUpgrade = err.Error()
+					self.JsonResponseWithError(http, err, 500)
 					return
 				case <-time.After(time.Second):
 				}
@@ -158,12 +201,16 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 	notifyProgress()
 	containerID, executeErr := containerBuilder.Execute()
 	if containerID == "" {
-		self.JsonResponseWithError(http, errors.Join(executeErr, errors.New("final container id is empty")), 500)
+		err = errors.Join(executeErr, errors.New("final container id is empty"))
+		errorUpgrade = err.Error()
+		self.JsonResponseWithError(http, err, 500)
 		return
 	}
 	newContainerInfo, err := dockerClient.Client.ContainerInspect(dockerClient.Ctx, containerID)
 	if err != nil {
-		self.JsonResponseWithError(http, errors.Join(executeErr, err), 500)
+		err = errors.Join(executeErr, err)
+		errorUpgrade = err.Error()
+		self.JsonResponseWithError(http, err, 500)
 		return
 	}
 	if newContainerInfo.ID != containerInfo.ID {
@@ -180,11 +227,14 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 	if siteRow != nil {
 		siteRow.ContainerInfo = &accessor.SiteContainerInfoOption{Id: newContainerInfo.ID, Info: newContainerInfo}
 		if err = dao.Site.Save(siteRow); err != nil {
-			self.JsonResponseWithError(http, errors.Join(executeErr, err), 500)
+			err = errors.Join(executeErr, err)
+			errorUpgrade = err.Error()
+			self.JsonResponseWithError(http, err, 500)
 			return
 		}
 	}
 	if executeErr != nil {
+		errorUpgrade = executeErr.Error()
 		self.JsonResponseWithError(http, executeErr, 500)
 		return
 	}
@@ -192,17 +242,20 @@ func (self ContainerUpgrade) Upgrade(http *gin.Context) {
 		progressCurrent++
 		notifyProgress()
 		if err = dockerClient.Client.ContainerStart(dockerClient.Ctx, containerID, container.StartOptions{}); err != nil {
+			errorUpgrade = err.Error()
 			self.JsonResponseWithError(http, err, 500)
 			return
 		}
 		newContainerInfo, err = dockerClient.Client.ContainerInspect(dockerClient.Ctx, containerID)
 		if err != nil {
+			errorUpgrade = err.Error()
 			self.JsonResponseWithError(http, err, 500)
 			return
 		}
 		if siteRow != nil {
 			siteRow.ContainerInfo = &accessor.SiteContainerInfoOption{Id: newContainerInfo.ID, Info: newContainerInfo}
 			if err = dao.Site.Save(siteRow); err != nil {
+				errorUpgrade = err.Error()
 				self.JsonResponseWithError(http, err, 500)
 				return
 			}
@@ -312,7 +365,7 @@ func (self ContainerUpgrade) Check(http *gin.Context) {
 		"upgrade":     result.Status == define.ContainerUpgradeStatusUpgrade,
 		"digest":      "",
 		"digestLocal": result.Result.LocalDigests,
-		"message":     result.Error,
+		"message":     result.ErrorCheck,
 		"status":      result.Status,
 		"checkedAt":   result.CheckedAt,
 	}
@@ -352,32 +405,33 @@ func (self ContainerUpgrade) GetList(http *gin.Context) {
 		if len(item.Names) > 0 {
 			containerName = item.Names[0]
 		}
-		checkedAt := ""
-		errorMessage := ""
-		status := define.ContainerUpgradeStatusUnchecked
 		cacheKey := fmt.Sprintf(storage.CacheKeyContainerUpgradeCheck, dockerSdk.Name, item.ID)
-		if result, ok := storage.LoadCache[logic.ContainerUpgradeCheckResult](cacheKey); ok {
-			checkedAt = result.CheckedAt
-			// 容器镜像如果已经更新，这里的名称会变成 sha256 的形式，但是返回的值必须是镜像的原始名称
+		result, _ := storage.LoadCache[logic.ContainerUpgradeCheckResult](cacheKey)
+		if result.Status == "" {
+			result.Status = define.ContainerUpgradeStatusUnchecked
+		}
+		// 镜像更新后 Docker 可能只返回 sha256，优先使用检测时记录的镜像名。
+		if result.Result.ImageName != "" {
 			item.Image = result.Result.ImageName
-			errorMessage = result.Error
-			status = result.Status
 		}
 		if (logic.Container{}).IsUpgradeIgnore(containerName) || function.InArray(ignore, fmt.Sprintf("%s@*", containerName)) {
-			status = define.ContainerUpgradeStatusIgnoreAlways
-			errorMessage = ""
+			result.Status = define.ContainerUpgradeStatusIgnoreAlways
+			result.ErrorCheck = ""
 		} else if function.InArray(ignore, fmt.Sprintf("%s@%s", containerName, item.ImageID)) {
-			status = define.ContainerUpgradeStatusIgnoreCurrent
-			errorMessage = ""
+			result.Status = define.ContainerUpgradeStatusIgnoreCurrent
+			result.ErrorCheck = ""
 		}
 		list = append(list, gin.H{
-			"checkedAt":     checkedAt,
-			"containerId":   item.ID,
-			"containerName": containerName,
-			"message":       errorMessage,
-			"imageId":       item.ImageID,
-			"imageName":     item.Image,
-			"status":        status,
+			"checkedAt":      result.CheckedAt,
+			"containerId":    item.ID,
+			"containerName":  containerName,
+			"message":        result.ErrorCheck,
+			"errorCheck":     result.ErrorCheck,
+			"errorUpgrade":   result.ErrorUpgrade,
+			"errorPullImage": result.ErrorPullImage,
+			"imageId":        item.ImageID,
+			"imageName":      item.Image,
+			"status":         result.Status,
 		})
 	}
 

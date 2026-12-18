@@ -183,13 +183,6 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		return
 	}
 
-	for _, item := range containerList {
-		if item.Container.State != container.StateRunning {
-			err = function.ErrorMessage(define.ErrorMessageCommonDeployIncorrect)
-			return
-		}
-	}
-
 	// 如果当前容器配置过转发，则加入 dpanel-local 网络
 	for _, item := range containerList {
 		if row, err := dao.SiteDomain.Where(dao.SiteDomain.ContainerID.In(item.Container.Names...)).First(); err == nil {

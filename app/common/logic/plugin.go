@@ -34,7 +34,8 @@ import (
 type Plugin struct{}
 
 func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, entryName string) (http.Handler, error) {
-	if !function.IsSafeString(pluginName, function.StringRuleName) || !function.IsSafeString(entryName, function.StringRuleName) {
+	if !function.IsSafeString(pluginName, function.StringRuleName) || !function.IsSafeString(entryName, function.StringRuleName) ||
+		strings.ContainsAny(pluginName, "?#%;") || strings.ContainsAny(entryName, "?#%;") {
 		return nil, gorm.ErrRecordNotFound
 	}
 	task, err := dao.Compose.WithContext(ctx).Where(dao.Compose.Name.Eq(pluginName)).Where(gen.Cond(
@@ -118,7 +119,7 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 	if target.containerID == "" {
 		return nil, fmt.Errorf("plugin service %q is not running", serviceName)
 	}
-	prefix := function.RouterUri("/dpanel/plugin/proxy/" + pluginName + "/" + entryName)
+	prefix := path.Join(function.RouterRootPlugin(), pluginName, entryName)
 	return http.StripPrefix(prefix, &httputil.ReverseProxy{
 		Transport: pluginTransport,
 		Rewrite:   target.rewrite,

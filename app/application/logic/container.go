@@ -33,10 +33,12 @@ type ContainerRuntimeItem struct {
 }
 
 type ContainerUpgradeCheckResult struct {
-	CheckedAt string
-	Error     string
-	Result    dockerTypes.ImageDigestInspectResult
-	Status    string
+	CheckedAt      string
+	ErrorCheck     string
+	ErrorUpgrade   string
+	ErrorPullImage string
+	Result         dockerTypes.ImageDigestInspectResult
+	Status         string
 }
 
 func (self Container) IsUpgradeIgnore(containerName string) bool {
@@ -44,68 +46,69 @@ func (self Container) IsUpgradeIgnore(containerName string) bool {
 	return containerName == strings.TrimPrefix(strings.TrimSpace(facade.GetConfig().GetString("app.name")), "/") || containerName == factor.MonitorName
 }
 
-func (self Container) CheckUpgrade(dockerSdk *docker.Client, containerInfo container.InspectResponse, force bool) ContainerUpgradeCheckResult {
+func (self Container) CheckUpgrade(dockerSdk *docker.Client, containerInfo container.InspectResponse, force bool) (cached ContainerUpgradeCheckResult) {
 	cacheKey := fmt.Sprintf(storage.CacheKeyContainerUpgradeCheck, dockerSdk.Name, containerInfo.ID)
-	refreshCache := func() (cached ContainerUpgradeCheckResult) {
-		imageName := ""
-		var localDigestList []string
-		if containerInfo.Config != nil {
-			imageName = containerInfo.Config.Image
-			localDigestList = strings.Split(containerInfo.Config.Labels[define.DPanelLabelImageDigest], ",")
+	if !force {
+		if result, _ := storage.LoadCache[ContainerUpgradeCheckResult](cacheKey); result.CheckedAt != "" {
+			return result
 		}
-		cached = ContainerUpgradeCheckResult{
-			CheckedAt: time.Now().Format(define.DateShowYmdHis),
-			Result: dockerTypes.ImageDigestInspectResult{
-				ImageID:      containerInfo.Image,
-				ImageName:    imageName,
-				LocalDigests: make([]string, 0),
-			},
-			Status: define.ContainerUpgradeStatusLatest,
-		}
-		defer func() {
-			storage.Cache.Set(cacheKey, cached, cache.NoExpiration)
-		}()
-		if strings.Contains(imageName, "@") || strings.HasPrefix(imageName, "sha256:") || function.IsDockerObjectID(imageName) {
-			cached.Error = "container uses a fixed image ID or digest; cannot check for updates"
-			cached.Status = define.ContainerUpgradeStatusUnavailable
-			return cached
-		}
-		inspectContext, inspectCancel := context.WithTimeout(dockerSdk.Ctx, define.DockerConnectServerTimeout)
-		imageInfo, err := dockerSdk.Client.ImageInspect(inspectContext, imageName)
-		inspectCancel()
-		if err != nil && !errdefs.IsNotFound(err) {
-			cached.Error = fmt.Sprintf("inspect local image %s: %v", imageName, err)
-			cached.Status = define.ContainerUpgradeStatusFailed
-			return cached
-		}
-		// 同名标签已指向另一镜像时，容器仍使用旧镜像，无需查询远端摘要。
-		if err == nil && imageInfo.ID != containerInfo.Image {
-			cached.Status = define.ContainerUpgradeStatusUpgrade
-			return cached
-		}
-		imageNameDetail := function.ImageTag(imageName)
-		registryConfig := Image{}.GetRegistryConfig(imageNameDetail.Registry)
-		result, err := dockerSdk.ImageDigestInspect(dockerSdk.Ctx, containerInfo.Image, imageName, dockerTypes.ImageDigestInspectOption{
-			Registry:        *registryConfig,
-			LocalDigestList: localDigestList,
-		})
-		cached.Result = result
-		cached.Error = result.Error
-		if err != nil {
-			cached.Error = err.Error()
-			cached.Status = define.ContainerUpgradeStatusFailed
-		} else if !result.IsAvailable() {
-			cached.Status = define.ContainerUpgradeStatusUnavailable
-		} else if result.IsDifferent() {
-			cached.Status = define.ContainerUpgradeStatusUpgrade
-		}
-		return cached
 	}
 
-	if force {
-		return refreshCache()
+	imageName := ""
+	var localDigestList []string
+	if containerInfo.Config != nil {
+		imageName = containerInfo.Config.Image
+		localDigestList = strings.Split(containerInfo.Config.Labels[define.DPanelLabelImageDigest], ",")
 	}
-	cached, _ := storage.LoadCacheOrStore(cacheKey, refreshCache)
+	cached = ContainerUpgradeCheckResult{
+		CheckedAt: time.Now().Format(define.DateShowYmdHis),
+		Result: dockerTypes.ImageDigestInspectResult{
+			ImageID:      containerInfo.Image,
+			ImageName:    imageName,
+			LocalDigests: make([]string, 0),
+		},
+		Status: define.ContainerUpgradeStatusLatest,
+	}
+	defer func() {
+		previous, _ := storage.LoadCache[ContainerUpgradeCheckResult](cacheKey)
+		cached.ErrorUpgrade = previous.ErrorUpgrade
+		cached.ErrorPullImage = previous.ErrorPullImage
+		storage.Cache.Set(cacheKey, cached, cache.NoExpiration)
+	}()
+	if strings.Contains(imageName, "@") || strings.HasPrefix(imageName, "sha256:") || function.IsDockerObjectID(imageName) {
+		cached.ErrorCheck = "container uses a fixed image ID or digest; cannot check for updates"
+		cached.Status = define.ContainerUpgradeStatusUnavailable
+		return cached
+	}
+	inspectContext, inspectCancel := context.WithTimeout(dockerSdk.Ctx, define.DockerConnectServerTimeout)
+	imageInfo, err := dockerSdk.Client.ImageInspect(inspectContext, imageName)
+	inspectCancel()
+	if err != nil && !errdefs.IsNotFound(err) {
+		cached.ErrorCheck = fmt.Sprintf("inspect local image %s: %v", imageName, err)
+		cached.Status = define.ContainerUpgradeStatusFailed
+		return cached
+	}
+	// 同名标签已指向另一镜像时，容器仍使用旧镜像，无需查询远端摘要。
+	if err == nil && imageInfo.ID != containerInfo.Image {
+		cached.Status = define.ContainerUpgradeStatusUpgrade
+		return cached
+	}
+	imageNameDetail := function.ImageTag(imageName)
+	registryConfig := Image{}.GetRegistryConfig(imageNameDetail.Registry)
+	result, err := dockerSdk.ImageDigestInspect(dockerSdk.Ctx, containerInfo.Image, imageName, dockerTypes.ImageDigestInspectOption{
+		Registry:        *registryConfig,
+		LocalDigestList: localDigestList,
+	})
+	cached.Result = result
+	cached.ErrorCheck = result.Error
+	if err != nil {
+		cached.ErrorCheck = err.Error()
+		cached.Status = define.ContainerUpgradeStatusFailed
+	} else if !result.IsAvailable() {
+		cached.Status = define.ContainerUpgradeStatusUnavailable
+	} else if result.IsDifferent() {
+		cached.Status = define.ContainerUpgradeStatusUpgrade
+	}
 	return cached
 }
 

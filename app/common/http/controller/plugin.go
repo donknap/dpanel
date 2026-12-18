@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"errors"
-	"net/http"
+	nethttp "net/http"
+	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -11,7 +13,6 @@ import (
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/function"
-	common "github.com/donknap/dpanel/common/middleware"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/gin-gonic/gin"
@@ -25,43 +26,69 @@ type Plugin struct {
 	controller.Abstract
 }
 
-func (self Plugin) Proxy(ctx *gin.Context) {
-	r := ctx.Request
+func (self Plugin) Prepare(http *gin.Context) {
+	http.Header("Cache-Control", "no-store")
+	var params struct {
+		PluginName string `json:"pluginName" binding:"required"`
+		EntryName  string `json:"entryName" binding:"required"`
+	}
+	if !self.Validate(http, &params) {
+		return
+	}
+	if !function.IsSafeString(params.PluginName, function.StringRuleName) || !function.IsSafeString(params.EntryName, function.StringRuleName) ||
+		strings.ContainsAny(params.PluginName, "?#%;") || strings.ContainsAny(params.EntryName, "?#%;") {
+		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), nethttp.StatusNotFound)
+		return
+	}
+	entryPath := path.Join(function.RouterRootPlugin(), params.PluginName, params.EntryName) + "/"
+	cookie := &nethttp.Cookie{
+		Name:     define.AuthTokenName,
+		Value:    strings.TrimPrefix(http.GetHeader(define.AuthTokenName), "Bearer "),
+		Path:     (&url.URL{Path: entryPath}).EscapedPath(),
+		HttpOnly: true,
+		Secure:   http.Request.TLS != nil || strings.EqualFold(http.GetHeader("X-Forwarded-Proto"), "https"),
+		SameSite: nethttp.SameSiteStrictMode,
+	}
+	if err := cookie.Valid(); err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	nethttp.SetCookie(http.Writer, cookie)
+	self.JsonSuccessResponse(http)
+}
+
+func (self Plugin) Proxy(http *gin.Context) {
+	r := http.Request
 	if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+r.Host && origin != "http://"+r.Host {
-		ctx.AbortWithStatus(http.StatusForbidden)
+		http.AbortWithStatus(nethttp.StatusForbidden)
 		return
 	}
-	if r.Method == http.MethodConnect || r.Method == http.MethodTrace || r.URL.Query().Has("token") {
-		ctx.AbortWithStatus(http.StatusForbidden)
+	if r.Method == nethttp.MethodConnect || r.Method == nethttp.MethodTrace || r.URL.Query().Has("token") {
+		http.AbortWithStatus(nethttp.StatusForbidden)
 		return
 	}
-	sdk, err := docker.NewClientWithUser(ctx)
+	sdk, err := docker.NewClientWithUser(http)
 	if err != nil {
-		self.JsonResponseWithError(ctx, err, http.StatusInternalServerError)
+		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	sessionEnv, useCookie := ctx.Get(common.PluginSessionEnvKey)
-	if useCookie && sessionEnv != sdk.DockerEnv.Name {
-		ctx.AbortWithStatus(http.StatusUnauthorized)
-		return
-	}
-	requestCtx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stop := context.AfterFunc(sdk.Ctx, cancel)
 	defer stop()
-	proxy, err := (logic.Plugin{}).Proxy(requestCtx, sdk, ctx.Param("pluginName"), ctx.Param("entryName"))
+	proxy, err := (logic.Plugin{}).Proxy(ctx, sdk, http.Param("pluginName"), http.Param("entryName"))
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)) {
-			ctx.AbortWithStatus(http.StatusNotFound)
-			return
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)):
+			http.AbortWithStatus(nethttp.StatusNotFound)
+		case errors.Is(err, function.ErrorMessage(define.ErrorMessageUserNoPermission)):
+			http.AbortWithStatus(nethttp.StatusForbidden)
+		default:
+			self.JsonResponseWithServerError(http, err)
 		}
-		self.JsonResponseWithError(ctx, err, http.StatusInternalServerError)
 		return
 	}
-	if !useCookie {
-		common.SetPluginCookie(ctx, sdk.DockerEnv.Name)
-	}
-	proxy.ServeHTTP(ctx.Writer, r.WithContext(requestCtx))
+	proxy.ServeHTTP(http.Writer, r.WithContext(ctx))
 }
 
 func (self Plugin) GetList(http *gin.Context) {

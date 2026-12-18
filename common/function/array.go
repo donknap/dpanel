@@ -3,6 +3,7 @@ package function
 import (
 	"cmp"
 	"reflect"
+	"slices"
 	"sort"
 )
 
@@ -20,12 +21,7 @@ func InArray[T cmp.Ordered](v []T, item T) bool {
 	if v == nil {
 		return false
 	}
-	for _, t := range v {
-		if t == item {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(v, item)
 }
 
 func InArrayArray[T cmp.Ordered](v []T, item ...T) bool {

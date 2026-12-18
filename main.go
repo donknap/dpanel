@@ -171,7 +171,7 @@ func main() {
 		httpServer.RegisterRouters(
 			func(engine *gin.Engine) {
 				subFs, _ := fs.Sub(Asset, "asset/static")
-				gzipMiddleware := engine.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{function.RouterUri("/dpanel/plugin/proxy") + "/"})))
+				gzipMiddleware := engine.Use(gzip.Gzip(gzip.DefaultCompression, gzip.WithExcludedPaths([]string{function.RouterRootPlugin()})))
 				gzipMiddleware.StaticFS(function.RouterUri("/dpanel/static/asset"), staticfs.NewStaticFs(subFs))
 
 				engine.StaticFileFS(function.RouterUri("/favicon.ico"), "/img/dpanel.ico", http2.FS(subFs))
