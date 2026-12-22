@@ -23,7 +23,6 @@ import (
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/gin-gonic/gin"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
-	"gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
 	"gorm.io/gen"
 	"gorm.io/gorm"
@@ -48,30 +47,24 @@ func (self Plugin) Upload(http *gin.Context) {
 	}
 	defer file.Close()
 
-	content, err := archive.ReadFile(file, "manifest.yaml", archive.ReadOption{MaxBytes: 1 << 20})
+	content, _ := archive.ReadFile(file, "manifest.yaml", archive.ReadOption{MaxBytes: 1 << 20})
+	manifest, err := store.NewPluginManifest(content)
 	if err != nil {
+		if errors.Is(err, store.ErrPluginNameInvalid) {
+			err = function.ErrorMessage(define.ErrorMessagePluginNameInvalid)
+		} else {
+			err = function.ErrorMessage(define.ErrorMessageCommonFileParseFailed, "name", "manifest.yaml", "error", err.Error())
+		}
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	var manifest struct {
-		Plugin struct {
-			Name string `yaml:"name"`
-		} `yaml:"plugin"`
-	}
-	if err = yaml.Unmarshal(content, &manifest); err != nil {
-		self.JsonResponseWithServerError(http, err)
-		return
-	}
-	if !store.LocalPluginNamePattern.MatchString(manifest.Plugin.Name) {
-		self.JsonResponseWithServerError(http, errors.New("invalid local plugin name"))
-		return
-	}
-	if strings.HasPrefix(manifest.Plugin.Name, "dp-") {
-		self.JsonResponseWithServerError(http, errors.New("the dp- prefix is reserved for official plugins"))
+	name := manifest.Plugin.Name
+	if strings.HasPrefix(name, "dp-") || strings.HasPrefix(name, "dp_") {
+		self.JsonResponseWithServerError(http, function.ErrorMessage(define.ErrorMessagePluginNameInvalid))
 		return
 	}
 	if _, err = archive.ReadList(file, archive.ReadOption{MaxBytes: 256 << 20}); err != nil {
-		self.JsonResponseWithServerError(http, err)
+		self.JsonResponseWithServerError(http, function.ErrorMessage(define.ErrorMessageCommonFileParseFailed, "name", name, "error", err.Error()))
 		return
 	}
 
@@ -96,15 +89,16 @@ func (self Plugin) Upload(http *gin.Context) {
 			return
 		}
 	}
-	if err = function.SafeDeleteAll(localPath, manifest.Plugin.Name); err != nil {
+	if err = function.SafeDeleteAll(localPath, name); err != nil {
 		self.JsonResponseWithServerError(http, err)
 		return
 	}
-	if err = archive.UnArchive(archivePath, filepath.Join(localPath, manifest.Plugin.Name)); err != nil {
-		self.JsonResponseWithServerError(http, errors.Join(err, function.SafeDeleteAll(localPath, manifest.Plugin.Name)))
+	if err = archive.UnArchive(archivePath, filepath.Join(localPath, name)); err != nil {
+		err = errors.Join(err, function.SafeDeleteAll(localPath, name))
+		self.JsonResponseWithServerError(http, function.ErrorMessage(define.ErrorMessageCommonFileParseFailed, "name", name, "error", err.Error()))
 		return
 	}
-	self.JsonResponseWithoutError(http, gin.H{"name": manifest.Plugin.Name})
+	self.JsonResponseWithoutError(http, gin.H{"name": name})
 }
 
 func (self Plugin) Delete(http *gin.Context) {

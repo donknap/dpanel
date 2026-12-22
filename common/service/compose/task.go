@@ -56,6 +56,7 @@ func (self Task) GetDefaultEnv() (envFile string, envFileContent []byte, err err
 type DeployOption struct {
 	Up              *bool    `json:"up,omitempty"`
 	Build           *bool    `json:"build,omitempty"`
+	PullPolicy      string   `json:"pullPolicy,omitempty" binding:"omitempty,oneof=always never"`
 	PullImage       bool     `json:"pullImage"`
 	RemoveOrphans   bool     `json:"removeOrphans"`
 	ServiceNameList []string `json:"deployServiceName"`
@@ -87,8 +88,10 @@ func (self Task) Deploy(option DeployOption) (io.ReadCloser, error) {
 		} else {
 			cmd = append(cmd, "--no-build")
 		}
-		if option.PullImage {
-			cmd = append(cmd, "--pull", "always")
+		if option.PullPolicy != "" {
+			cmd = append(cmd, "--pull", option.PullPolicy)
+		} else if option.PullImage {
+			cmd = append(cmd, "--pull", types.PullPolicyAlways)
 		}
 		if option.RemoveOrphans {
 			cmd = append(cmd, "--remove-orphans")

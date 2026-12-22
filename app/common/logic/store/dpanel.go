@@ -26,6 +26,7 @@ import (
 
 type DPanel struct{ source }
 
+var ErrPluginNameInvalid = errors.New("invalid plugin.name: expected prefix-name or prefix_name")
 var LocalPluginNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[-_][a-z0-9][a-z0-9-]*$`)
 
 type dpanelStoreApp struct {
@@ -35,7 +36,7 @@ type dpanelStoreApp struct {
 	RootDir   string `yaml:"-"`
 }
 
-type dpanelManifest struct {
+type PluginManifest struct {
 	Plugin struct {
 		Name        string            `yaml:"name"`
 		Version     string            `yaml:"version"`
@@ -60,6 +61,20 @@ type dpanelManifest struct {
 		Property map[string]string `yaml:",inline"`
 	} `yaml:"form"`
 	Entry []accessor.StoreAppEntryItem `yaml:"view"`
+}
+
+func NewPluginManifest(content []byte) (*PluginManifest, error) {
+	if len(content) == 0 {
+		return nil, errors.New("empty or unreadable file")
+	}
+	var manifest PluginManifest
+	if err := yaml.Unmarshal(content, &manifest); err != nil {
+		return nil, err
+	}
+	if !LocalPluginNamePattern.MatchString(manifest.Plugin.Name) {
+		return nil, ErrPluginNameInvalid
+	}
+	return &manifest, nil
 }
 
 func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.StoreAppDetail, error) {
@@ -272,8 +287,8 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 	if err != nil {
 		return nil, err
 	}
-	var manifest dpanelManifest
-	if err = yaml.Unmarshal(content, &manifest); err != nil {
+	manifest, err := NewPluginManifest(content)
+	if err != nil {
 		return nil, fmt.Errorf("manifest.yaml: %w", err)
 	}
 	plugin := manifest.Plugin
