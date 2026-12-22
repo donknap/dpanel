@@ -180,6 +180,8 @@ func (self OnePanel) GetList() ([]accessor.StoreAppDetail, error) {
 		}
 		storeItem.Tag = yamlData.GetStringSlice("additionalProperties.tags")
 		storeItem.Website = yamlData.GetString("additionalProperties.website")
+		storeItem.GitHub = yamlData.GetString("additionalProperties.github")
+		storeItem.Document = yamlData.GetString("additionalProperties.document")
 		storeItem.Title = yamlData.GetString("additionalProperties.name")
 
 		resourcePath, _ := filepath.Rel(filepath.Dir(filepath.Dir(storePath)), appPath)

@@ -3,20 +3,27 @@ package controller
 import (
 	"context"
 	"errors"
+	"log/slog"
 	nethttp "net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/donknap/dpanel/app/common/logic"
+	"github.com/donknap/dpanel/app/common/logic/store"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/function"
+	"github.com/donknap/dpanel/common/service/archive"
 	"github.com/donknap/dpanel/common/service/docker"
+	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/gin-gonic/gin"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
+	"gopkg.in/yaml.v3"
 	"gorm.io/datatypes"
 	"gorm.io/gen"
 	"gorm.io/gorm"
@@ -24,6 +31,119 @@ import (
 
 type Plugin struct {
 	controller.Abstract
+}
+
+func (self Plugin) Upload(http *gin.Context) {
+	var params struct {
+		Path string `json:"path" binding:"required"`
+	}
+	if !self.Validate(http, &params) {
+		return
+	}
+	local := storage.Local{}
+	file, archivePath, err := local.GetTempFile(filepath.Base(params.Path))
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	defer file.Close()
+
+	content, err := archive.ReadFile(file, "manifest.yaml", archive.ReadOption{MaxBytes: 1 << 20})
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	var manifest struct {
+		Plugin struct {
+			Name string `yaml:"name"`
+		} `yaml:"plugin"`
+	}
+	if err = yaml.Unmarshal(content, &manifest); err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	if !store.LocalPluginNamePattern.MatchString(manifest.Plugin.Name) {
+		self.JsonResponseWithServerError(http, errors.New("invalid local plugin name"))
+		return
+	}
+	if strings.HasPrefix(manifest.Plugin.Name, "dp-") {
+		self.JsonResponseWithServerError(http, errors.New("the dp- prefix is reserved for official plugins"))
+		return
+	}
+	if _, err = archive.ReadList(file, archive.ReadOption{MaxBytes: 256 << 20}); err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+
+	// 避免商店建索引时读取尚未解压完成的插件。
+	lock := storage.NewMutex(define.StoreSystemPluginName)
+	lock.Lock()
+	defer lock.Unlock()
+	shopPath := filepath.Join(local.GetStorePath(), define.StoreSystemPluginName)
+	localPath := filepath.Join(shopPath, "local")
+	for _, dir := range []string{shopPath, localPath} {
+		if err = os.MkdirAll(dir, 0755); err != nil {
+			self.JsonResponseWithServerError(http, err)
+			return
+		}
+		info, err := os.Lstat(dir)
+		if err != nil {
+			self.JsonResponseWithServerError(http, err)
+			return
+		}
+		if !info.IsDir() {
+			self.JsonResponseWithServerError(http, os.ErrPermission)
+			return
+		}
+	}
+	if err = function.SafeDeleteAll(localPath, manifest.Plugin.Name); err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	if err = archive.UnArchive(archivePath, filepath.Join(localPath, manifest.Plugin.Name)); err != nil {
+		self.JsonResponseWithServerError(http, errors.Join(err, function.SafeDeleteAll(localPath, manifest.Plugin.Name)))
+		return
+	}
+	self.JsonResponseWithoutError(http, gin.H{"name": manifest.Plugin.Name})
+}
+
+func (self Plugin) Delete(http *gin.Context) {
+	var params struct {
+		Name string `json:"name" binding:"required"`
+	}
+	if !self.Validate(http, &params) {
+		return
+	}
+	if !store.LocalPluginNamePattern.MatchString(params.Name) {
+		self.JsonResponseWithServerError(http, os.ErrPermission)
+		return
+	}
+	slog.Info("delete local plugin", "name", params.Name)
+	lock := storage.NewMutex(define.StoreSystemPluginName)
+	lock.Lock()
+	defer lock.Unlock()
+	shopPath := filepath.Join(storage.Local{}.GetStorePath(), define.StoreSystemPluginName)
+	localPath := filepath.Join(shopPath, "local")
+	for _, dir := range []string{shopPath, localPath} {
+		info, err := os.Lstat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			self.JsonSuccessResponse(http)
+			return
+		}
+		if err != nil {
+			self.JsonResponseWithServerError(http, err)
+			return
+		}
+		if !info.IsDir() {
+			self.JsonResponseWithServerError(http, os.ErrPermission)
+			return
+		}
+	}
+	if err := function.SafeDeleteAll(localPath, params.Name); err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	self.JsonSuccessResponse(http)
 }
 
 func (self Plugin) Prepare(http *gin.Context) {

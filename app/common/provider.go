@@ -99,6 +99,8 @@ func (provider *Provider) Register(httpServer *httpserver.Server) {
 		cors.POST("/common/store/deploy", controller.Store{}.Deploy)
 
 		cors.POST("/common/plugin/get-list", controller.Plugin{}.GetList)
+		cors.POST("/common/plugin/upload", controller.Plugin{}.Upload)
+		cors.POST("/common/plugin/delete", controller.Plugin{}.Delete)
 		cors.POST("/common/plugin/prepare", controller.Plugin{}.Prepare)
 		engine.Any(function.RouterRootPlugin()+"/:pluginName/:entryName/*path", controller.Plugin{}.Proxy)
 

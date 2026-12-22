@@ -26,7 +26,10 @@ func (option DirOption) skipRemoveEntry(name string) bool {
 
 // ByDir 将本地目录的内容写入目标，目标文件系统使用其自身的绝对路径。
 func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOption) (err error) {
-	if source == "" || target == "" || option.SkipExistingFile && (option.DeleteExtra || option.TargetFs != nil) {
+	if source == "" || target == "" || option.Truncate && option.DeleteExtra {
+		return os.ErrInvalid
+	}
+	if option.SkipExistingFile && (option.Truncate || option.DeleteExtra || option.TargetFs != nil) {
 		return os.ErrInvalid
 	}
 	if err = ctx.Err(); err != nil {
@@ -82,7 +85,7 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 				return fmt.Errorf("sync target overlaps %q", dir)
 			}
 		}
-		if !option.DeleteExtra {
+		if !option.Truncate && !option.DeleteExtra {
 			mode := function.CopyModeOverwrite
 			if option.SkipExistingFile {
 				mode = function.CopyModeSkip
@@ -132,7 +135,7 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 		fileList = append(fileList, afs.TransferFile{Source: filepath.Join(source, entry.Name()), Target: "/" + entry.Name()})
 	}
 	var stage string
-	if option.DeleteExtra {
+	if option.Truncate || option.DeleteExtra {
 		// 远端可能与面板共享存储。先完整读取源目录，避免清理或覆盖目标时失去源内容。
 		stage, err = os.MkdirTemp(workspace, "snapshot-*")
 		if err != nil {
@@ -159,9 +162,9 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 	if err = option.TargetFs.MkdirAll(target, 0755); err != nil {
 		return err
 	}
-	if option.DeleteExtra {
+	if option.Truncate || option.DeleteExtra {
 		// 快照不含跳过复制的入口，一级名称仍以原始源目录为准。
-		if err = option.deleteExtra(ctx, stage, target, sourceList); err != nil {
+		if err = option.cleanTarget(ctx, stage, target, sourceList); err != nil {
 			return err
 		}
 	}
@@ -171,7 +174,7 @@ func (self *Sync) ByDir(ctx context.Context, source, target string, option DirOp
 	return option.TargetFs.Import(fileList)
 }
 
-func (option DirOption) deleteExtra(ctx context.Context, source, target string, sourceList []os.DirEntry) error {
+func (option DirOption) cleanTarget(ctx context.Context, source, target string, sourceList []os.DirEntry) error {
 	entryList, err := option.TargetFs.ReadDir(target)
 	if err != nil {
 		return err
@@ -185,9 +188,12 @@ func (option DirOption) deleteExtra(ctx context.Context, source, target string, 
 			return os.ErrPermission
 		}
 	}
-	sourceMap := make(map[string]os.DirEntry, len(sourceList))
-	for _, entry := range sourceList {
-		sourceMap[entry.Name()] = entry
+	var sourceMap map[string]os.DirEntry
+	if option.DeleteExtra {
+		sourceMap = make(map[string]os.DirEntry, len(sourceList))
+		for _, entry := range sourceList {
+			sourceMap[entry.Name()] = entry
+		}
 	}
 	for _, entry := range entryList {
 		if err = ctx.Err(); err != nil {
@@ -199,7 +205,7 @@ func (option DirOption) deleteExtra(ctx context.Context, source, target string, 
 		}
 		targetPath := path.Join(target, name)
 		sourceEntry, ok := sourceMap[name]
-		if !ok {
+		if option.Truncate || !ok {
 			if err = option.TargetFs.RemoveAll(targetPath); err != nil {
 				return err
 			}
@@ -214,8 +220,8 @@ func (option DirOption) deleteExtra(ctx context.Context, source, target string, 
 			return err
 		}
 		// 排除规则只匹配同步根目录的一级入口。
-		childOption := DirOption{TargetFs: option.TargetFs}
-		if err = childOption.deleteExtra(ctx, sourcePath, targetPath, childList); err != nil {
+		childOption := DirOption{TargetFs: option.TargetFs, DeleteExtra: true}
+		if err = childOption.cleanTarget(ctx, sourcePath, targetPath, childList); err != nil {
 			return err
 		}
 	}

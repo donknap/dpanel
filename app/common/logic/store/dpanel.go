@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,10 +26,13 @@ import (
 
 type DPanel struct{ source }
 
+var LocalPluginNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*[-_][a-z0-9][a-z0-9-]*$`)
+
 type dpanelStoreApp struct {
 	Name      string `yaml:"name"`
 	Bootstrap string `yaml:"bootstrap"`
 	Prebuild  bool   `yaml:"prebuild"`
+	RootDir   string `yaml:"-"`
 }
 
 type dpanelManifest struct {
@@ -38,6 +41,9 @@ type dpanelManifest struct {
 		Version     string            `yaml:"version"`
 		Title       map[string]string `yaml:"title"`
 		TagList     []string          `yaml:"tags"`
+		Website     string            `yaml:"website"`
+		GitHub      string            `yaml:"github"`
+		Document    string            `yaml:"document"`
 		DefaultLang string            `yaml:"defaultLang"`
 		Logo        string            `yaml:"logo"`
 		Description map[string]string `yaml:"description"`
@@ -57,28 +63,14 @@ type dpanelManifest struct {
 }
 
 func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.StoreAppDetail, error) {
-	storeRow := self.row
 	if sourceURL == "" {
 		return nil, os.ErrPermission
 	}
-	storeRootPath := function.SafePathJoin(storage.Local{}.GetStorePath(), storeRow.Name)
-	if err := os.MkdirAll(storage.Local{}.GetStorePath(), 0755); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(self.tempPath, 0700); err != nil {
-		return nil, err
-	}
-	stageRoot, err := os.MkdirTemp(self.tempPath, ".sync-*")
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if stageRoot != "" {
-			if err := os.RemoveAll(stageRoot); err != nil {
-				slog.Warn("remove store sync temporary directory", "error", err)
-			}
-		}
-	}()
+	// 同一商店直接写入正式目录，不能让两次同步交叉清理和保存索引。
+	syncLock := storage.NewMutex("store:sync:" + self.row.Name)
+	syncLock.Lock()
+	defer syncLock.Unlock()
+	storeRow := *self.row
 	workspace, err := (storage.Local{}).CreateTempDir("")
 	if err != nil {
 		return nil, err
@@ -92,14 +84,19 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 			slog.Warn("remove store sync workspace", "error", err)
 		}
 	}()
-	stagePath := filepath.Join(stageRoot, storeRow.Name)
+	dirOption := sourcesync.DirOption{Truncate: true}
+	if storeRow.Name == define.StoreSystemPluginName {
+		dirOption.SkipCopyEntryList = []string{"local"}
+		dirOption.SkipRemoveEntryList = []string{"local"}
+	}
 	if sourcesync.IsGit(sourceURL) {
-		err = syncService.ByGit(ctx, sourceURL, stagePath, sourcesync.GitOption{
+		err = syncService.ByGit(ctx, sourceURL, self.path, sourcesync.GitOption{
+			DirOption: dirOption,
 			RemoveGit: true,
 			MaxBytes:  100 << 20,
 		})
 	} else if sourceURL == define.StoreSystemPluginZipURL {
-		err = syncService.ByZip(ctx, sourceURL, stagePath, sourcesync.ZipOption{})
+		err = syncService.ByZip(ctx, sourceURL, self.path, sourcesync.ZipOption{DirOption: dirOption})
 	} else if sourcesync.IsOci(sourceURL) {
 		// 镜像来源标签指向代码仓库，不是同步用的克隆或归档地址。
 		repositoryURL, _, _ := strings.Cut(storeRow.Setting.Url, "#")
@@ -107,7 +104,8 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 		if storeRow.Setting.Url == define.StoreSystemPluginZipURL {
 			repositoryURL = define.StoreSystemPluginRepositoryURL
 		}
-		err = syncService.ByOci(ctx, sourceURL, stagePath, sourcesync.OciOption{
+		err = syncService.ByOci(ctx, sourceURL, self.path, sourcesync.OciOption{
+			DirOption:    dirOption,
 			Platform:     v1.Platform{OS: "linux", Architecture: "amd64"},
 			DockerClient: self.dockerClient,
 			ExpectedLabels: map[string]string{
@@ -121,7 +119,13 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 	if err != nil {
 		return nil, err
 	}
-	appList, release, err := self.readStore(stagePath)
+	if storeRow.Name == define.StoreSystemPluginName {
+		// 读取本地插件到保存索引期间，上传和删除不能改变目录内容。
+		lock := storage.NewMutex(define.StoreSystemPluginName)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	appList, release, err := self.readStore()
 	if err != nil {
 		return nil, err
 	}
@@ -132,48 +136,27 @@ func (self DPanel) Sync(ctx context.Context, sourceURL string) ([]accessor.Store
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
-	storeSourceMutex.Lock()
-	defer storeSourceMutex.Unlock()
-	backupPath := filepath.Join(stageRoot, "previous")
-	if err = os.Rename(storeRootPath, backupPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	// 保存失败后调用方会用同一条商店记录尝试下一个来源。
+	setting := *storeRow.Setting
+	setting.Apps = appList
+	setting.Total = len(appList)
+	setting.UpdatedAt = time.Now().Unix()
+	setting.Release = release
+	storeRow.Setting = &setting
+	if err = dao.Store.Save(&storeRow); err != nil {
 		return nil, err
 	}
-	previousAppList := storeRow.Setting.Apps
-	previousTotal := storeRow.Setting.Total
-	previousUpdatedAt := storeRow.Setting.UpdatedAt
-	previousRelease := storeRow.Setting.Release
-	err = os.Rename(stagePath, storeRootPath)
-	if err == nil {
-		storeRow.Setting.Apps = appList
-		storeRow.Setting.Total = len(appList)
-		storeRow.Setting.UpdatedAt = time.Now().Unix()
-		storeRow.Setting.Release = release
-		err = dao.Store.Save(storeRow)
-	}
-	if err != nil {
-		storeRow.Setting.Apps = previousAppList
-		storeRow.Setting.Total = previousTotal
-		storeRow.Setting.UpdatedAt = previousUpdatedAt
-		storeRow.Setting.Release = previousRelease
-		if restoreErr := os.Rename(storeRootPath, stagePath); restoreErr != nil && !errors.Is(restoreErr, os.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("store recovery directory %s: %w", stageRoot, restoreErr))
-			stageRoot = ""
-		} else if restoreErr := os.Rename(backupPath, storeRootPath); restoreErr != nil && !errors.Is(restoreErr, os.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("store recovery directory %s: %w", stageRoot, restoreErr))
-			stageRoot = ""
-		}
-		return nil, err
-	}
+	self.row.Setting = storeRow.Setting
 	return appList, nil
 }
 
 func (self DPanel) GetList() ([]accessor.StoreAppDetail, error) {
-	appList, _, err := self.readStore(self.path)
+	appList, _, err := self.readStore()
 	return appList, err
 }
 
-func (self DPanel) readStore(storePath string) ([]accessor.StoreAppDetail, string, error) {
-	root, err := os.OpenRoot(storePath)
+func (self DPanel) readStore() ([]accessor.StoreAppDetail, string, error) {
+	root, err := os.OpenRoot(self.path)
 	if err != nil {
 		return nil, "", err
 	}
@@ -202,7 +185,7 @@ func (self DPanel) readStore(storePath string) ([]accessor.StoreAppDetail, strin
 		return nil, "", errors.New("manifest.yaml: no store apps")
 	}
 	appList := make([]accessor.StoreAppDetail, 0, len(manifest.AppList))
-	appNameMap := make(map[string]struct{}, len(manifest.AppList))
+	appNameMap := make(map[string]int, len(manifest.AppList))
 	for index, item := range manifest.AppList {
 		if !function.IsSafeString(item.Name, function.StringRuleName) || strings.TrimSpace(item.Name) != item.Name {
 			return nil, "", fmt.Errorf("manifest.yaml: apps[%d]: invalid name", index)
@@ -210,7 +193,7 @@ func (self DPanel) readStore(storePath string) ([]accessor.StoreAppDetail, strin
 		if _, ok := appNameMap[item.Name]; ok {
 			return nil, "", fmt.Errorf("manifest.yaml: duplicate app %q", item.Name)
 		}
-		appNameMap[item.Name] = struct{}{}
+		appNameMap[item.Name] = index
 		if item.Bootstrap != "" && item.Bootstrap != "compose" {
 			return nil, "", fmt.Errorf("manifest.yaml: app %s: unsupported bootstrap %q", item.Name, item.Bootstrap)
 		}
@@ -220,7 +203,49 @@ func (self DPanel) readStore(storePath string) ([]accessor.StoreAppDetail, strin
 		}
 		appList = append(appList, *app)
 	}
-	return appList, strings.TrimSpace(manifest.Repository.Release), nil
+	release := strings.TrimSpace(manifest.Repository.Release)
+	if self.row.Name != define.StoreSystemPluginName {
+		return appList, release, nil
+	}
+
+	info, err = root.Lstat("local")
+	if errors.Is(err, os.ErrNotExist) {
+		return appList, release, nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if !info.IsDir() {
+		return nil, "", os.ErrPermission
+	}
+	localRoot, err := root.OpenRoot("local")
+	if err != nil {
+		return nil, "", err
+	}
+	defer localRoot.Close()
+	dirList, err := fs.ReadDir(localRoot.FS(), ".")
+	if err != nil {
+		return nil, "", err
+	}
+	for _, dir := range dirList {
+		if !dir.IsDir() {
+			continue
+		}
+		if !LocalPluginNamePattern.MatchString(dir.Name()) {
+			return nil, "", fmt.Errorf("local plugin %s: invalid local plugin name", dir.Name())
+		}
+		app, err := self.readApp(localRoot, dpanelStoreApp{Name: dir.Name(), RootDir: "local"})
+		if err != nil {
+			return nil, "", fmt.Errorf("local plugin %s: %w", dir.Name(), err)
+		}
+		app.Local = true
+		if index, ok := appNameMap[app.Name]; ok {
+			appList[index] = *app
+		} else {
+			appList = append(appList, *app)
+		}
+	}
+	return appList, release, nil
 }
 
 func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.StoreAppDetail, error) {
@@ -326,7 +351,7 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
 		return nil, errors.New("invalid docker-compose.yaml")
 	}
-	appPath := path.Join(self.row.Name, plugin.Name)
+	appPath := path.Join(self.row.Name, storeApp.RootDir, plugin.Name)
 	// 清单的本地文件相对应用目录；静态文件路由使用相对商店根目录的路径。
 	fileReference := func(scheme, fileName string) string {
 		if !fs.ValidPath(fileName) || fileName == "." || strings.ContainsAny(fileName, `\:`) {
@@ -349,6 +374,9 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 		Title:        title,
 		Titles:       plugin.Title,
 		Tag:          plugin.TagList,
+		Website:      plugin.Website,
+		GitHub:       plugin.GitHub,
+		Document:     plugin.Document,
 		Descriptions: plugin.Description,
 		Contents:     plugin.Readme,
 		Logo:         plugin.Logo,

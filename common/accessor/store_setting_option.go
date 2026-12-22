@@ -11,6 +11,7 @@ type StoreAppInstallDetail struct {
 }
 
 type StoreAppDetail struct {
+	Local        bool                           `json:"local,omitempty"`
 	Title        string                         `json:"title"`
 	Titles       map[string]string              `json:"titles,omitempty"`
 	Name         string                         `json:"name"`
@@ -21,6 +22,8 @@ type StoreAppDetail struct {
 	Descriptions map[string]string              `json:"descriptions,omitempty"`
 	Tag          []string                       `json:"tag"`
 	Website      string                         `json:"website"`
+	GitHub       string                         `json:"github,omitempty"`
+	Document     string                         `json:"document,omitempty"`
 	Version      map[string]StoreAppVersionItem `json:"version"`
 }
 
