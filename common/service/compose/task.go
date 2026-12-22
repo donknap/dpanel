@@ -73,6 +73,10 @@ func (option DeployOption) BuildOnly() (bool, error) {
 	return !*option.Up, nil
 }
 
+func (option DeployOption) EnableBuild() bool {
+	return option.Up == nil || option.Build == nil || *option.Build
+}
+
 func (self Task) Deploy(option DeployOption) (io.ReadCloser, error) {
 	buildOnly, err := option.BuildOnly()
 	if err != nil {
@@ -83,7 +87,7 @@ func (self Task) Deploy(option DeployOption) (io.ReadCloser, error) {
 		cmd = []string{"build"}
 	} else {
 		cmd = []string{"up", "-d", "--force-recreate"}
-		if option.Up == nil || option.Build == nil || *option.Build {
+		if option.EnableBuild() {
 			cmd = append(cmd, "--build")
 		} else {
 			cmd = append(cmd, "--no-build")

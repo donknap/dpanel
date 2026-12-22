@@ -16,6 +16,7 @@ import (
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker"
+	"github.com/donknap/dpanel/common/service/docker/buildx"
 	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/exec"
 	containerexec "github.com/donknap/dpanel/common/service/exec/container"
@@ -115,6 +116,20 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		}
 		if params.CreatePath {
 			tasker.CreateBindPath()
+		}
+	}
+	if params.EnableBuild() && len(tasker.Project.ServicesWithBuild()) > 0 {
+		builder, err := buildx.New(dockerSdk.Ctx, dockerSdk)
+		if err != nil {
+			slog.Warn("initialize buildx for compose", "error", err)
+		} else {
+			state, err := builder.Info()
+			builder.Close()
+			if err != nil {
+				slog.Warn("get buildx info for compose", "error", err)
+			} else if state.Exists {
+				tasker.Project.Environment["BUILDX_BUILDER"] = state.BuilderName
+			}
 		}
 	}
 	response, err := tasker.Deploy(params.DeployOption)

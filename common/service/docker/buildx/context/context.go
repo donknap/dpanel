@@ -27,11 +27,12 @@ type contextService struct {
 }
 
 type Result struct {
-	Name   string
-	Detail string
-	Config string
-	Proxy  string
-	Exists bool
+	Name        string
+	BuilderName string
+	Detail      string
+	Config      string
+	Proxy       string
+	Exists      bool
 }
 
 type CreateOption struct {
@@ -123,6 +124,7 @@ func Get(sdk *docker.Client) (Result, error) {
 			return result, nil
 		}
 		result.Detail = string(output)
+		result.BuilderName = self.builderName
 		result.Exists = true
 		return result, nil
 	}

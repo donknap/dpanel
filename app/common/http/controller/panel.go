@@ -571,11 +571,20 @@ func (self Panel) BackupImport(http *gin.Context) {
 }
 
 func (self Panel) CheckNewVersion(http *gin.Context) {
+	type ParamsValidate struct {
+		Dev bool `json:"dev"`
+	}
+
 	dpanelInfo := logic.Setting{}.GetDPanelInfo()
+	params := ParamsValidate{Dev: dpanelInfo.Version == "beta"}
+	if http.Request.ContentLength != 0 && !self.Validate(http, &params) {
+		return
+	}
+
 	newDPanelInfo := types2.DPanelInfo{}
 	var remoteMeta map[string]string
 	reference := "latest"
-	if dpanelInfo.Version == "beta" {
+	if params.Dev {
 		reference = "beta"
 	}
 	reg := registry.New(

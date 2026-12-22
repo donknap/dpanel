@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -222,8 +224,28 @@ func (task *StoreTask) Install(dockerSdk *docker.Client, targetPath string) erro
 	if err := os.MkdirAll(targetPath, os.ModePerm); err != nil {
 		return err
 	}
-	envLineList := make([]string, 0, len(task.ComposeDetail.Setting.Environment))
-	for _, item := range task.ComposeDetail.Setting.Environment {
+	envList := task.ComposeDetail.Setting.Environment
+	if source := task.ComposeDetail.Setting.Store; source.Name == define.StoreSystemPluginName {
+		var hostDir string
+		dataDir := path.Join("/dpanel/plugin", source.AppName)
+		dpanelInfo := Setting{}.GetDPanelInfo()
+		// 独立子挂载优先，命名卷不能当作宿主机路径使用。
+		var dataMount types.VolumeItem
+		for _, mount := range dpanelInfo.DataMounts {
+			if len(mount.Dest) > len(dataMount.Dest) && (dataDir == mount.Dest || strings.HasPrefix(dataDir, mount.Dest+"/")) {
+				dataMount = mount
+			}
+		}
+		if dataMount.Type == "bind" && dataMount.Host != "" {
+			hostDir = path.Join(function.PathSeparatorToSlash(dataMount.Host), strings.TrimPrefix(dataDir, dataMount.Dest))
+		}
+		envList = append(slices.Clip(envList),
+			types.NewEnvItemFromKV("DP_PLUGIN_DATA_HOST", hostDir),
+			types.NewEnvItemFromKV("DP_PLUGIN_DATA_VOLUME", "dpanel-plugin-"+source.AppName),
+		)
+	}
+	envLineList := make([]string, 0, len(envList))
+	for _, item := range envList {
 		envLineList = append(envLineList, fmt.Sprintf("%s=%s", item.Name, strconv.Quote(strings.ReplaceAll(item.Value, "$", "$$"))))
 	}
 	return os.WriteFile(filepath.Join(targetPath, define.ComposeDefaultEnvFileName), []byte(strings.Join(envLineList, "\n")), 0o600)
