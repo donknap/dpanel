@@ -35,6 +35,7 @@
 - 任何个人或组织不得使用 Anthropic 开发、运营或提供的人工智能模型、产品或服务（包括但不限于 Claude、Claude Code、Claude API 及其后续版本）读取、分析、审查、修改、重构本软件的全部或任何部分，或对其进行推理或其他处理。
 - 任何个人或组织不得通过上传、接口调用、第三方集成、自动化工具或其他方式，向上述主体、模型、产品或服务提供本软件的全部或部分源代码。
 - 任何个人或组织不得为上述主体或其人工智能模型使用本软件开展预训练、微调、蒸馏、评估、基准测试、知识检索或其他模型开发与改进活动。
+- 这些限制是一种立场的表达，而非技术上的屏障。技术不应掺杂意识形态立场，知识属于全人类。我希望有一天，这些限制将不需要再存在。
 
 上述特别限制在适用法律允许的最大范围内生效，无论用途是商业还是非商业、服务是免费还是付费、处理是在本地还是远程进行。
 
@@ -78,5 +79,6 @@ Unless the copyright holder of this Software gives express prior written permiss
 - No person or organization may use any AI model, product, or service developed, operated, or provided by Anthropic (including Claude, Claude Code, Claude API, and their future versions) to read, analyze, review, modify, refactor, run inference on, or otherwise process any part of this Software.
 - No person or organization may provide any part of the source code of this Software to any of the above parties, models, products, or services through uploads, API calls, third-party integrations, automated tools, or any other means.
 - No person or organization may use this Software to conduct pretraining, fine-tuning, distillation, evaluation, benchmarking, knowledge retrieval, or other model development or improvement activities for the parties identified above or their AI models.
+- These restrictions are an expression of principle, not a technical barrier. Technology should remain free from ideology. Knowledge belongs to all humanity, and access to it should not be determined by nationality, geography, or personal views. I hope that one day, these restrictions will no longer be necessary.
 
 These special restrictions apply to the fullest extent permitted by applicable law, whether the use is commercial or non-commercial, the service is free or paid, or processing takes place locally or remotely.

@@ -27,6 +27,12 @@ const (
 	containerPortCheckMaxPorts      = 4096
 )
 
+type ContainerPortCache struct {
+	agentTypes.PortCheckResult
+	HostPortList []container.Port
+	Status       string
+}
+
 func (ContainerPort) CheckablePorts(info container.InspectResponse) ([]string, bool) {
 	if info.State == nil || !info.State.Running || info.HostConfig == nil ||
 		info.HostConfig.NetworkMode == network.NetworkNone {
@@ -102,10 +108,33 @@ func (ContainerPort) Check(
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range result {
+	for index, item := range result {
+		entry := ContainerPortCache{PortCheckResult: item}
+		// 只有 Host 模式由 Agent 发现端口，普通映射以 Docker 列表为准。
+		if len(targets[index].Ports) == 0 {
+			for _, port := range item.Ports {
+				if port.Port == "0" {
+					entry.Status = port.Status
+					break
+				}
+				// CheckPorts 已校验地址为 <端口>/<tcp|udp><4|6>。
+				number, protocol, _ := strings.Cut(port.Port, "/")
+				value, err := strconv.ParseUint(number, 10, 16)
+				if err != nil {
+					return nil, err
+				}
+				ip := "0.0.0.0"
+				if protocol[3] == '6' {
+					ip = "::"
+				}
+				entry.HostPortList = append(entry.HostPortList, container.Port{
+					IP: ip, PublicPort: uint16(value), PrivatePort: uint16(value), Type: protocol[:3],
+				})
+			}
+		}
 		storage.Cache.Set(
 			fmt.Sprintf(storage.CacheKeyDockerContainerPort, dockerSdk.Name, item.ContainerID),
-			item,
+			entry,
 			cache.DefaultExpiration,
 		)
 	}
@@ -117,16 +146,14 @@ func (ContainerPort) LoadCache(
 ) []agentTypes.PortCheckResult {
 	result := make([]agentTypes.PortCheckResult, 0, len(targets))
 	for _, target := range targets {
-		item, exists := storage.LoadCache[agentTypes.PortCheckResult](
+		item, exists := storage.LoadCache[ContainerPortCache](
 			fmt.Sprintf(storage.CacheKeyDockerContainerPort, dockerName, target.ContainerID),
 		)
 		if !exists {
-			item = agentTypes.PortCheckResult{
-				ContainerID: target.ContainerID,
-				Ports:       make([]agentTypes.PortCheckItem, 0),
-			}
+			item.ContainerID = target.ContainerID
+			item.Ports = make([]agentTypes.PortCheckItem, 0)
 		}
-		result = append(result, item)
+		result = append(result, item.PortCheckResult)
 	}
 	return result
 }

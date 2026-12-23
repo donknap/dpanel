@@ -5,7 +5,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -81,21 +83,26 @@ func (self Container) Status(http *gin.Context) {
 }
 
 func (self Container) GetList(http *gin.Context) {
+	type containerListItem struct {
+		container.Summary
+		PortCheckStatus string `json:"PortCheckStatus,omitempty"`
+	}
 	type ParamsValidate struct {
 		SiteTitle string `json:"siteTitle"`
 		Image     string `json:"image"`
+		HostPort  string `json:"hostPort"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
 		return
 	}
+	params.HostPort = strings.TrimSpace(params.HostPort)
 	sdk, err := docker.NewClientWithUser(http)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	list := make([]container.Summary, 0)
-	list, err = sdk.ContainerList(sdk.Ctx, container.ListOptions{
+	list, err := sdk.ContainerList(sdk.Ctx, container.ListOptions{
 		All:    true,
 		Latest: true,
 	})
@@ -106,7 +113,7 @@ func (self Container) GetList(http *gin.Context) {
 
 	if function.IsEmptyArray(list) {
 		self.JsonResponseWithoutError(http, gin.H{
-			"list":       make([]container.Summary, 0),
+			"list":       make([]containerListItem, 0),
 			"siteList":   make([]*entity.Site, 0),
 			"domainList": make([]*entity.SiteDomain, 0),
 		})
@@ -165,19 +172,47 @@ func (self Container) GetList(http *gin.Context) {
 		return item, false
 	})
 
+	portPrefix, portSuffix, wildcard := strings.Cut(params.HostPort, "*")
+	containerList := make([]containerListItem, 0, len(list))
 	containerName := make([]string, 0)
 	dpanelInfo := logic2.Setting{}.GetDPanelInfo()
-	for index, item := range list {
-		containerName = append(containerName, item.Names...)
+	for _, item := range list {
+		row := containerListItem{Summary: item}
+		if item.State == container.StateRunning && item.HostConfig.NetworkMode == network.NetworkHost {
+			entry, exists := storage.LoadCache[logic.ContainerPortCache](
+				fmt.Sprintf(storage.CacheKeyDockerContainerPort, sdk.Name, item.ID),
+			)
+			if exists {
+				row.Ports = append(row.Ports, entry.HostPortList...)
+				row.PortCheckStatus = entry.Status
+			} else {
+				row.PortCheckStatus = "pending"
+			}
+		}
+		if params.HostPort != "" && !slices.ContainsFunc(row.Ports, func(port container.Port) bool {
+			if port.PublicPort == 0 {
+				return false
+			}
+			value := strconv.Itoa(int(port.PublicPort))
+			if !wildcard {
+				return value == params.HostPort
+			}
+			if portPrefix == "" {
+				return portSuffix != "" && strings.HasSuffix(value, portSuffix)
+			}
+			return portSuffix == "" && strings.HasPrefix(value, portPrefix)
+		}) {
+			continue
+		}
 		containerInfo, err := sdk.Client.ContainerInspect(sdk.Ctx, item.ID)
 		var inspectInfo *container.InspectResponse
-		if err == nil {
+		if err == nil && containerInfo.ContainerJSONBase != nil {
 			inspectInfo = &containerInfo
 			if sdk.DockerEnv.Default && dpanelInfo.ContainerInfo.ContainerJSONBase != nil && dpanelInfo.ContainerInfo.Name == containerInfo.Name {
-				if list[index].Labels == nil {
-					list[index].Labels = make(map[string]string)
+				if row.Labels == nil {
+					row.Labels = make(map[string]string)
 				}
-				list[index].Labels[define.DPanelLabelContainerDPanelSelf] = "true"
+				row.Labels[define.DPanelLabelContainerDPanelSelf] = "true"
 			}
 		}
 		status := logic.Container{}.RuntimeStatus(logic.ContainerRuntimeItem{
@@ -185,13 +220,13 @@ func (self Container) GetList(http *gin.Context) {
 			Inspect: inspectInfo,
 		})
 		if status.State != "" {
-			list[index].State = status.State
+			row.State = status.State
 		}
 		if status.Message != "" {
-			list[index].Status = status.Message
+			row.Status = status.Message
 		}
-		sort.Slice(list[index].Ports, func(i, j int) bool {
-			left, right := list[index].Ports[i], list[index].Ports[j]
+		sort.Slice(row.Ports, func(i, j int) bool {
+			left, right := row.Ports[i], row.Ports[j]
 			if left.PublicPort != right.PublicPort {
 				if left.PublicPort == 0 {
 					return false
@@ -209,6 +244,9 @@ func (self Container) GetList(http *gin.Context) {
 			}
 			return left.IP < right.IP
 		})
+		row.Ports = slices.Compact(row.Ports)
+		containerList = append(containerList, row)
+		containerName = append(containerName, row.Names...)
 	}
 
 	query := dao.Site.Where(dao.Site.SiteName.In(function.PluckArrayWalk(containerName, func(i string) (string, bool) {
@@ -216,17 +254,17 @@ func (self Container) GetList(http *gin.Context) {
 	})...))
 	siteList, _ := query.Find()
 
-	sort.Slice(list, func(i, j int) bool {
-		if function.IsEmptyArray(list[i].Names) || function.IsEmptyArray(list[j].Names) {
+	sort.Slice(containerList, func(i, j int) bool {
+		if function.IsEmptyArray(containerList[i].Names) || function.IsEmptyArray(containerList[j].Names) {
 			return false
 		}
-		return list[i].Names[0] < list[j].Names[0]
+		return containerList[i].Names[0] < containerList[j].Names[0]
 	})
 
 	domainList, _ := dao.SiteDomain.Where(dao.SiteDomain.ContainerID.In(containerName...)).Find()
 
 	self.JsonResponseWithoutError(http, gin.H{
-		"list":       list,
+		"list":       containerList,
 		"siteList":   siteList,
 		"domainList": domainList,
 	})
