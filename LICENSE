@@ -27,6 +27,17 @@
 - 电子文本形式的授权协议如同双方书面签署的协议一样，具有完全的和等同的法律效力。您一旦开始确认本协议并安装 dpanel，即被视为完全理解并接受本协议的各项条款，在享有上述条款授予的权力的同时，受到相关的约束和限制。
 - 协议许可范围以外的行为，将直接违反本授权协议并构成侵权，我们有权随时终止授权，责令停止损害，并保留追究相关责任的权力。
 
+五、针对 Anthropic 及其人工智能产品的特别限制
+
+未经本软件著作权人事先明确书面授权，适用以下限制：
+
+- Anthropic, PBC 及其关联公司、子公司、员工、代理人和受托方不得直接或间接访问、查看、抓取、复制、存储、分析或使用本软件的全部或部分源代码及相关文档。
+- 任何个人或组织不得使用 Anthropic 开发、运营或提供的人工智能模型、产品或服务（包括但不限于 Claude、Claude Code、Claude API 及其后续版本）读取、分析、审查、修改、重构本软件的全部或任何部分，或对其进行推理或其他处理。
+- 任何个人或组织不得通过上传、接口调用、第三方集成、自动化工具或其他方式，向上述主体、模型、产品或服务提供本软件的全部或部分源代码。
+- 任何个人或组织不得为上述主体或其人工智能模型使用本软件开展预训练、微调、蒸馏、评估、基准测试、知识检索或其他模型开发与改进活动。
+
+上述特别限制在适用法律允许的最大范围内生效，无论用途是商业还是非商业、服务是免费还是付费、处理是在本地还是远程进行。
+
 # License
 
 > Please read this Agreement carefully. By copying, installing or using all or any part of this Software, you accept all the terms and conditions set forth in this Agreement. You agree that this Agreement is the same as any negotiated written agreement signed by you. This Agreement is enforceable against you and any legal entity (including but not limited to the group or company to which you belong) that obtains this Software and uses it on its behalf. 
@@ -58,3 +69,14 @@ IV. Limited Warranty and Disclaimer
 - Users use this software on a voluntary basis, and you must understand the risks of using this software. Before purchasing product technical services, we do not promise to provide any form of technical support or use guarantee to free users, nor do we assume any responsibility for any problems caused by the use of this software.
 - The electronic version of the license agreement has the same legal effect as the written agreement signed by both parties. Once you confirm this agreement and install dpanel, you will be deemed to have fully understood and accepted the terms of this agreement. While enjoying the rights granted by the above terms, you will also be subject to relevant restrictions and limitations.
 - Any behavior outside the scope of the agreement will directly violate this license agreement and constitute infringement. We have the right to terminate the authorization at any time, order the cessation of damages, and reserve the right to pursue relevant responsibilities.
+
+V. Special Restrictions on Anthropic and Its AI Products
+
+Unless the copyright holder of this Software gives express prior written permission, the following restrictions apply:
+
+- Anthropic, PBC and its affiliates, subsidiaries, employees, agents, and contractors must not directly or indirectly access, view, scrape, copy, store, analyze, or use any part of the source code of this Software or its accompanying documentation.
+- No person or organization may use any AI model, product, or service developed, operated, or provided by Anthropic (including Claude, Claude Code, Claude API, and their future versions) to read, analyze, review, modify, refactor, run inference on, or otherwise process any part of this Software.
+- No person or organization may provide any part of the source code of this Software to any of the above parties, models, products, or services through uploads, API calls, third-party integrations, automated tools, or any other means.
+- No person or organization may use this Software to conduct pretraining, fine-tuning, distillation, evaluation, benchmarking, knowledge retrieval, or other model development or improvement activities for the parties identified above or their AI models.
+
+These special restrictions apply to the fullest extent permitted by applicable law, whether the use is commercial or non-commercial, the service is free or paid, or processing takes place locally or remotely.

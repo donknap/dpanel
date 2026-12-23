@@ -2273,7 +2273,6 @@
   "system.plugin.uploadGuide": "For guidelines on developing and packaging system plugins, see the {doc}.",
   "system.plugin.uploadMissing": "Local plugin {name} was not available for installation after sync.",
   "system.plugin.uninstall": "Uninstall",
-  "system.plugin.uninstallLocal": "Uninstalling will also delete the local plugin package {name}.",
   "system.plugin.searchEmpty": "No matching plugins found.",
   "system.plugin.syncEmpty": "Sync completed. No plugins are available in this source.",
   "system.siteLink.buyCoffee": "Buy the author a coffee",

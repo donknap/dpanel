@@ -2273,7 +2273,6 @@
   "system.plugin.uploadGuide": "有关系统插件的开发及打包规范，请参阅{doc}。",
   "system.plugin.uploadMissing": "同步后未找到可安装的本地插件 {name}。",
   "system.plugin.uninstall": "卸载",
-  "system.plugin.uninstallLocal": "卸载后将同时删除本地插件包 {name}。",
   "system.plugin.searchEmpty": "未找到匹配的插件。",
   "system.plugin.syncEmpty": "同步完成，来源中暂无插件。",
   "system.siteLink.buyCoffee": "如果您觉得本项目有帮助，欢迎给作者买杯咖啡",

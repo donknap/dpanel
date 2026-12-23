@@ -2263,7 +2263,6 @@
   "system.plugin.uploadGuide": "Consultez la {doc} pour connaître les règles de développement et de mise en paquet des plugins système.",
   "system.plugin.uploadMissing": "Le plugin local {name} n’est pas disponible pour l’installation après la synchronisation.",
   "system.plugin.uninstall": "Désinstaller",
-  "system.plugin.uninstallLocal": "La désinstallation supprimera aussi le paquet local du plugin {name}.",
   "system.plugin.searchEmpty": "Aucune extension correspondante.",
   "system.plugin.syncEmpty": "Synchronisation terminée. Cette source ne propose aucune extension.",
   "system.siteLink.buyCoffee": "Offrir un café à l’auteur",

@@ -2265,7 +2265,6 @@
   "system.plugin.uploadGuide": "有關系統外掛程式的開發及打包規範，請參閱{doc}。",
   "system.plugin.uploadMissing": "同步後找不到可安裝的本機外掛程式 {name}。",
   "system.plugin.uninstall": "解除安裝",
-  "system.plugin.uninstallLocal": "解除安裝後將一併刪除本機外掛程式套件 {name}。",
   "system.plugin.searchEmpty": "找不到匹配的外掛程式。",
   "system.plugin.syncEmpty": "同步完成，來源中暫無外掛程式。",
   "system.siteLink.buyCoffee": "如果您覺得本專案有幫助，歡迎給作者買杯咖啡",

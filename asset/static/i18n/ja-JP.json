@@ -2273,7 +2273,6 @@
   "system.plugin.uploadGuide": "システムプラグインの開発とパッケージ化に関するガイドラインは、{doc}をご覧ください。",
   "system.plugin.uploadMissing": "同期後、インストール可能なローカルプラグイン {name} が見つかりませんでした。",
   "system.plugin.uninstall": "アンインストール",
-  "system.plugin.uninstallLocal": "アンインストールすると、ローカルのプラグインパッケージ {name} も削除されます。",
   "system.plugin.searchEmpty": "一致するプラグインが見つかりません。",
   "system.plugin.syncEmpty": "同期が完了しました。この提供元にプラグインはありません。",
   "system.siteLink.buyCoffee": "Buy me a coffee",

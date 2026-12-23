@@ -119,6 +119,18 @@ func (self Cron) AddCronJob(task *entity.Cron) error {
 			return
 		}
 
+		taskEnv := function.PluckArrayWalk(task.Setting.Environment, func(item types.EnvItem) (string, bool) {
+			value := os.Expand(item.Value, func(name string) string {
+				for _, eventEnv := range ctx.Environment {
+					if eventEnv.Name == name {
+						return eventEnv.Value
+					}
+				}
+				return item.Value
+			})
+			return item.Name + "=" + value, true
+		})
+
 		var cmd exec.Executor
 		if containerName != "" {
 			var dockerClient *docker.Client
@@ -156,26 +168,11 @@ func (self Cron) AddCronJob(task *entity.Cron) error {
 				containerexec.WithContainerName(containerName),
 				containerexec.WithCommandName(entryShell),
 				containerexec.WithArgs("-c", `chmod +x "$0" && "$0"`, containerPath),
+				containerexec.WithEnv(taskEnv),
 				containerexec.WithCtx(runCtx),
 			)
 		} else {
 			_ = os.Chmod(tmpFilePath, 0755)
-			globalEnv := dockerEnv.CommandEnv()
-			globalEnv = append(globalEnv, function.PluckArrayWalk(task.Setting.Environment, func(i types.EnvItem) (string, bool) {
-				// 这里需要根据传入的环境变量，再展开一次
-				return fmt.Sprintf("%s=%s", i.Name, os.Expand(i.Value, func(s string) string {
-					if ctx.Environment == nil {
-						return i.Value
-					}
-					if v, _, ok := function.PluckArrayItemWalk(ctx.Environment, func(item types.EnvItem) bool {
-						return item.Name == s
-					}); ok {
-						return v.Value
-					} else {
-						return i.Value
-					}
-				})), true
-			})...)
 
 			commandArgs := []string{tmpFilePath}
 			switch entryShell {
@@ -187,7 +184,7 @@ func (self Cron) AddCronJob(task *entity.Cron) error {
 			cmd, err = local.New(
 				local.WithCommandName(entryShell),
 				local.WithArgs(commandArgs...),
-				local.WithEnv(globalEnv),
+				local.WithEnv(append(dockerEnv.CommandEnv(), taskEnv...)),
 				local.WithCtx(runCtx),
 			)
 		}

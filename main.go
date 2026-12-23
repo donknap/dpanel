@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	http2 "net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/docker/docker/client"
@@ -51,6 +53,9 @@ var (
 	ConfigFile []byte
 	//go:embed asset
 	Asset embed.FS
+
+	stopSignal chan os.Signal
+	exitCode   int
 )
 
 var DPanelVersion string
@@ -112,6 +117,13 @@ func main() {
 	storage.Cache.Set(storage.CacheKeyAsset, Asset, cache.DefaultExpiration)
 
 	if isAppServer() {
+		// os.Exit 不执行剩余的 defer，先注册退出，让后续的资源清理先执行。
+		defer func() {
+			if exitCode != 0 {
+				os.Exit(exitCode)
+			}
+		}()
+
 		slog.Warn(define.PanelBanner)
 		slog.Info("config", "env", facade.GetConfig().GetString("app.env"), "version", DPanelVersion, "date", time.Now())
 		slog.Info("config", "storage", storage.Local{}.GetStorageLocalPath())
@@ -192,9 +204,20 @@ func main() {
 	}
 
 	new(ctrl.Provider).Command(facade.GetConsole())
+	if isAppServer() {
+		// 框架收到停止信号后直接返回，不提供信号类型。
+		stopSignal = make(chan os.Signal, 1)
+		signal.Notify(stopSignal, syscall.SIGINT, syscall.SIGTERM)
+	}
 	myApp.RunConsole()
 	if isAppServer() {
 		facade.Event.Publish(event.AppShutdown)
+		signal.Stop(stopSignal)
+		select {
+		case sig := <-stopSignal:
+			exitCode = 128 + int(sig.(syscall.Signal))
+		default:
+		}
 	}
 }
 

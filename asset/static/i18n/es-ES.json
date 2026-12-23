@@ -2263,7 +2263,6 @@
   "system.plugin.uploadGuide": "Consulta la {doc} para conocer las normas de desarrollo y empaquetado de complementos del sistema.",
   "system.plugin.uploadMissing": "El complemento local {name} no está disponible para instalar tras la sincronización.",
   "system.plugin.uninstall": "Desinstalar",
-  "system.plugin.uninstallLocal": "La desinstalación también eliminará el paquete local del complemento {name}.",
   "system.plugin.searchEmpty": "No hay complementos que coincidan.",
   "system.plugin.syncEmpty": "Sincronización completada. Este origen no ofrece complementos.",
   "system.siteLink.buyCoffee": "Invita al autor a un café",

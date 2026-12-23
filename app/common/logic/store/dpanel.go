@@ -247,11 +247,13 @@ func (self DPanel) readStore() ([]accessor.StoreAppDetail, string, error) {
 			continue
 		}
 		if !LocalPluginNamePattern.MatchString(dir.Name()) {
-			return nil, "", fmt.Errorf("local plugin %s: invalid local plugin name", dir.Name())
+			slog.Warn("skip local plugin with invalid directory name", "name", dir.Name())
+			continue
 		}
 		app, err := self.readApp(localRoot, dpanelStoreApp{Name: dir.Name(), RootDir: "local"})
 		if err != nil {
-			return nil, "", fmt.Errorf("local plugin %s: %w", dir.Name(), err)
+			slog.Warn("skip invalid local plugin", "name", dir.Name(), "error", err)
+			continue
 		}
 		app.Local = true
 		if index, ok := appNameMap[app.Name]; ok {
@@ -358,13 +360,6 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 	title := plugin.Title[plugin.DefaultLang]
 	if title == "" {
 		title = plugin.Name
-	}
-	info, err = appRoot.Lstat("docker-compose.yaml")
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
-		return nil, errors.New("invalid docker-compose.yaml")
 	}
 	appPath := path.Join(self.row.Name, storeApp.RootDir, plugin.Name)
 	// 清单的本地文件相对应用目录；静态文件路由使用相对商店根目录的路径。

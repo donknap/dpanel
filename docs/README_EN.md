@@ -27,6 +27,9 @@
 
 </div>
 
+> [!WARNING]
+> Without the copyright holder’s express prior written permission, Anthropic may not view or use this project’s source code, and no person or organization may share it with Anthropic or process it using Claude, Claude Code, or other Anthropic products. See [Section V of the license](../LICENSE).
+
 ### Pro Edition
 
 The Pro Edition is merely an enhancement and supplement to the Community Edition, serving to intensify, upgrade, or provide highly personalized features for certain functionalities in the Community Edition.
