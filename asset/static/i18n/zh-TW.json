@@ -78,7 +78,7 @@
   "components.appCompose.managerCreateCreatePath": "建立掛載目錄（僅面板非容器部署生效）？",
   "components.appCompose.managerCreatePullImageUseOption.useCommand": "使用指令強制拉取映像檔",
   "components.appCompose.managerCreatePullImageUseOption.useDPanel": "使用面板強制拉取映像檔",
-  "components.appCompose.managerCreatePullImageUseOption.useDefault": "不強制拉取映像檔",
+  "components.appCompose.managerCreatePullImageUseOption.never": "不拉取映像檔",
   "components.appCompose.managerCreateRemoveOrphans": "刪除 YAML 中不再定義的服務容器？",
   "components.appCompose.managerCreateTip": "應用目前 YAML 內容，按需建立或更新並啟動容器，是否繼續？",
   "components.appCompose.managerDeleteContainerButton": "刪除容器",

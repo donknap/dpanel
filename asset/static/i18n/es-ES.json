@@ -78,7 +78,7 @@
   "components.appCompose.managerCreateCreatePath": "Crear el directorio de montaje (solo en instalaciones sin contenedor)",
   "components.appCompose.managerCreatePullImageUseOption.useCommand": "Forzar descarga con Compose",
   "components.appCompose.managerCreatePullImageUseOption.useDPanel": "Forzar descarga con DPanel",
-  "components.appCompose.managerCreatePullImageUseOption.useDefault": "No forzar la descarga de imágenes",
+  "components.appCompose.managerCreatePullImageUseOption.never": "No descargar imágenes",
   "components.appCompose.managerCreateRemoveOrphans": "¿Eliminar los contenedores de servicios que ya no figuran en el YAML?",
   "components.appCompose.managerCreateTip": "¿Aplicar el YAML y crear o actualizar los contenedores necesarios e iniciarlos?",
   "components.appCompose.managerDeleteContainerButton": "Eliminar contenedor",

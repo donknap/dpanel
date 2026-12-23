@@ -78,7 +78,7 @@
   "components.appCompose.managerCreateCreatePath": "Create the mount directory (only for non-container deployments)",
   "components.appCompose.managerCreatePullImageUseOption.useCommand": "Force pull images using Compose",
   "components.appCompose.managerCreatePullImageUseOption.useDPanel": "Force pull images using DPanel",
-  "components.appCompose.managerCreatePullImageUseOption.useDefault": "Do not force image pulls",
+  "components.appCompose.managerCreatePullImageUseOption.never": "Do not pull images",
   "components.appCompose.managerCreateRemoveOrphans": "Remove containers for services no longer defined in the YAML?",
   "components.appCompose.managerCreateTip": "Apply the current YAML content, creating or updating containers as needed and starting them. Proceed?",
   "components.appCompose.managerDeleteContainerButton": "Delete Container",

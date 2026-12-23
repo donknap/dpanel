@@ -78,7 +78,7 @@
   "components.appCompose.managerCreateCreatePath": "マウントディレクトリを作成（コンテナを使わないデプロイのみ）",
   "components.appCompose.managerCreatePullImageUseOption.useCommand": "コマンドでイメージを強制取得",
   "components.appCompose.managerCreatePullImageUseOption.useDPanel": "DPanelでイメージを強制取得",
-  "components.appCompose.managerCreatePullImageUseOption.useDefault": "イメージを強制取得しない",
+  "components.appCompose.managerCreatePullImageUseOption.never": "イメージを取得しない",
   "components.appCompose.managerCreateRemoveOrphans": "YAMLで定義されなくなったサービスのコンテナを削除",
   "components.appCompose.managerCreateTip": "現在のYAML内容を適用し、必要に応じてコンテナを作成または更新して起動します。続行しますか？",
   "components.appCompose.managerDeleteContainerButton": "コンテナ削除",
