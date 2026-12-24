@@ -11,6 +11,7 @@ import (
 
 type SettingValueOption struct {
 	UserSetting
+	OAuthApp                    *OAuthApp                    `json:"oauthApp,omitempty"`
 	System                      *System                      `json:"system,omitempty"`
 	Docker                      map[string]*types2.DockerEnv `json:"docker,omitempty"`
 	DiskUsage                   *DiskUsage                   `json:"diskUsage,omitempty"`
@@ -27,6 +28,14 @@ type SettingValueOption struct {
 	Login                       *Login                       `json:"login,omitempty"`
 	ConsoleInstance             *ConsoleInstance             `json:"consoleInstance,omitempty"`
 	Menu                        *Menu                        `json:"menu,omitempty"`
+}
+
+type OAuthApp struct {
+	Id             string `json:"id"`
+	Secret         string `json:"secret"`
+	UserId         int32  `json:"userId,omitempty"`
+	ExternalUserID string `json:"externalUserId,omitempty"`
+	RedirectURI    string `json:"redirectUri,omitempty"`
 }
 
 type System struct {

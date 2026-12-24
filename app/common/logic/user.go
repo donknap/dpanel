@@ -148,7 +148,11 @@ func (self User) CreateFounderUser(username string, password string) (*entity.Se
 	return founder, nil
 }
 
-func (self User) GetUserOauthToken(user *entity.Setting, autoLogin bool) (string, error) {
+type UserTokenOption struct {
+	AppId string
+}
+
+func (self User) GetUserOauthToken(user *entity.Setting, autoLogin bool, optionList ...UserTokenOption) (string, error) {
 	now := time.Now()
 	userInfo := UserInfo{
 		UserId:       user.ID,
@@ -160,6 +164,9 @@ func (self User) GetUserOauthToken(user *entity.Setting, autoLogin bool) (string
 		},
 		AutoLogin: autoLogin,
 	}
+	for _, option := range optionList {
+		userInfo.Subject = option.AppId
+	}
 	var rsaKeyContent []byte
 	if v, ok := storage.Cache.Get(storage.CacheKeyRsaKey); ok {
 		rsaKeyContent = v.([]byte)
@@ -169,7 +176,11 @@ func (self User) GetUserOauthToken(user *entity.Setting, autoLogin bool) (string
 		return "", err
 	}
 	jwtClaims := jwt.NewWithClaims(jwt.SigningMethodRS512, userInfo)
+	token, err := jwtClaims.SignedString(privateKey)
+	if err != nil {
+		return "", err
+	}
 	// 登录成功后在缓存中写入用户数据，用于后端主动退出用户时使用
 	storage.Cache.Set(fmt.Sprintf(storage.CacheKeyCommonUserInfo, userInfo.UserId), userInfo, cache.DefaultExpiration)
-	return jwtClaims.SignedString(privateKey)
+	return token, nil
 }

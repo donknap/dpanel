@@ -10,7 +10,6 @@ const (
 )
 
 const (
-	AuthTokenName         = "X-DPanel-Authorization"
 	PanelContainerEnvPath = "/run/dpanel/.dpanelenv"
 	PanelLabelVersion     = "com.dpanel.version"
 	PanelLabelRelease     = "com.dpanel.release"

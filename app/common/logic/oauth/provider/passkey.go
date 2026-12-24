@@ -1,4 +1,4 @@
-package oauth
+package provider
 
 import (
 	"errors"
@@ -8,6 +8,7 @@ import (
 	"time"
 
 	commonLogic "github.com/donknap/dpanel/app/common/logic"
+	"github.com/donknap/dpanel/app/common/logic/oauth"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/service/storage"
 )
@@ -17,20 +18,19 @@ var passkeyExchangeLock sync.Mutex
 type Passkey struct {
 }
 
-type PasskeyCode struct {
-	UserID    int32
-	ExpiresAt time.Time
+func (self Passkey) Item() (oauth.Item, bool) {
+	return oauth.Item{}, false
 }
 
-func (self Passkey) Item() (Item, bool) {
-	return Item{}, false
+func (self Passkey) SessionID() *http.Cookie {
+	return nil
 }
 
-func (self Passkey) Authorize(request *http.Request) (string, error) {
-	return "", errors.New("passkey authorize is not supported")
+func (self Passkey) Authorize(request *http.Request) (*oauth.AuthorizeResult, error) {
+	return nil, errors.New("passkey authorize is not supported")
 }
 
-func (self Passkey) Exchange(option ExchangeOption) (string, error) {
+func (self Passkey) Exchange(option oauth.ExchangeOption) (string, error) {
 	setting := accessor.Passkey{}
 	if !(commonLogic.Setting{}).GetByKey(commonLogic.SettingGroupSetting, commonLogic.SettingGroupSettingPasskey, &setting) || !setting.Enable {
 		return "", errors.New("passkey is not enabled")
@@ -43,7 +43,7 @@ func (self Passkey) Exchange(option ExchangeOption) (string, error) {
 	if !exists {
 		return "", errors.New("passkey oauth code is invalid")
 	}
-	code, ok := item.(*PasskeyCode)
+	code, ok := item.(*oauth.PasskeyCode)
 	storage.Cache.Delete(cacheKey)
 	if !ok || time.Now().After(code.ExpiresAt) {
 		return "", errors.New("passkey oauth code is invalid")

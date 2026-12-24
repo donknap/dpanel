@@ -16,7 +16,6 @@ var (
 	CacheKeyCommonServerStartTime         = "server:startTime"
 	CacheKeyXkStorageInfo                 = "xk:storageInfo"
 	CacheKeyLoginFailed                   = "login:failed:%s"
-	CacheKeyOauthState                    = "oauth:state:%s"
 	CacheKeyOauthCode                     = "oauth:code:%s"
 	CacheKeySetting                       = "setting:%s"
 	CacheKeySettingLogin                  = fmt.Sprintf(CacheKeySetting, "login")

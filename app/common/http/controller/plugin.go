@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/donknap/dpanel/app/common/logic"
+	"github.com/donknap/dpanel/app/common/logic/oauth"
 	"github.com/donknap/dpanel/app/common/logic/store"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
@@ -156,8 +157,8 @@ func (self Plugin) Prepare(http *gin.Context) {
 	}
 	entryPath := path.Join(function.RouterRootPlugin(), params.PluginName, params.EntryName) + "/"
 	cookie := &nethttp.Cookie{
-		Name:     define.AuthTokenName,
-		Value:    strings.TrimPrefix(http.GetHeader(define.AuthTokenName), "Bearer "),
+		Name:     oauth.AuthTokenName,
+		Value:    strings.TrimPrefix(http.GetHeader(oauth.AuthTokenName), "Bearer "),
 		Path:     (&url.URL{Path: entryPath}).EscapedPath(),
 		HttpOnly: true,
 		Secure:   http.Request.TLS != nil || strings.EqualFold(http.GetHeader("X-Forwarded-Proto"), "https"),

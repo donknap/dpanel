@@ -54,14 +54,23 @@ var (
 	SettingGroupUserStatusDisable = uint8(1)
 )
 
+// oauth 相关
+
+var (
+	SettingGroupOauth = "oauth"
+)
+
 type Setting struct {
 }
 
 func (self Setting) Save(settingRow *entity.Setting) error {
-	oldSetting, _ := dao.Setting.Where(
+	oldSetting, err := dao.Setting.Where(
 		dao.Setting.GroupName.Eq(settingRow.GroupName),
 		dao.Setting.Name.Eq(settingRow.Name),
 	).First()
+	if err != nil {
+		return err
+	}
 	if oldSetting == nil {
 		err := dao.Setting.Create(settingRow)
 		if err != nil {
@@ -83,10 +92,13 @@ func (self Setting) Save(settingRow *entity.Setting) error {
 }
 
 func (self Setting) GetValue(groupName string, name string) (*entity.Setting, error) {
-	setting, _ := dao.Setting.Where(
+	setting, err := dao.Setting.Where(
 		dao.Setting.GroupName.Eq(groupName),
 		dao.Setting.Name.Eq(name),
 	).First()
+	if err != nil {
+		return nil, err
+	}
 	if setting == nil || setting.Value == nil {
 		return nil, fmt.Errorf("%s:%s setting not found", groupName, name)
 	}
@@ -255,10 +267,13 @@ func (self Setting) GetDPanelInfo() types2.DPanelInfo {
 }
 
 func (self Setting) Delete(groupName string, name string) error {
-	_, _ = dao.Setting.Where(
+	_, err := dao.Setting.Where(
 		dao.Setting.GroupName.Eq(groupName),
 		dao.Setting.Name.Eq(name),
 	).Delete()
+	if err != nil {
+		return err
+	}
 	if groupName == SettingGroupSetting {
 		storage.Cache.Delete(fmt.Sprintf(storage.CacheKeySetting, name))
 	}

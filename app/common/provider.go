@@ -20,6 +20,7 @@ import (
 	"github.com/donknap/dpanel/common/types/event"
 	"github.com/gin-gonic/gin"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
+	"github.com/we7coreteam/w7-rangine-go/v2/src/http/middleware"
 	httpserver "github.com/we7coreteam/w7-rangine-go/v2/src/http/server"
 )
 
@@ -28,6 +29,13 @@ type Provider struct {
 
 func (provider *Provider) Register(httpServer *httpserver.Server) {
 	httpServer.RegisterRouters(func(engine *gin.Engine) {
+		// 登录方式列表公开，授权和令牌兑换自行验证凭证，均不依赖面板会话或安全入口 Cookie。
+		oauthGroup := engine.Group(function.RouterRootApi())
+		oauthGroup.Handlers = gin.HandlersChain{middleware.GetPanicHandlerMiddleware()}
+		oauthGroup.POST("/common/user/oauth/providers", common.CorsMiddleware{}.Process, controller.Oauth{}.ProviderList)
+		oauthGroup.GET("/common/user/oauth/authorize", common.CorsMiddleware{}.Process, controller.Oauth{}.Authorize)
+		oauthGroup.POST("/common/user/oauth/token", controller.Oauth{}.Token)
+
 		cors := engine.Group(function.RouterRootApi(), common.CorsMiddleware{}.Process)
 
 		cors.POST("/common/attach/upload", controller.Attach{}.Upload)
@@ -53,13 +61,8 @@ func (provider *Provider) Register(httpServer *httpserver.Server) {
 		feature := new(family.Provider).Feature()
 		if !function.InArrayArray(feature, types.FeatureFamilyXk) {
 			cors.POST("/common/user/login", controller.User{}.Login)
-		}
-
-		if !function.InArrayArray(feature, types.FeatureFamilyXk) {
 			cors.POST("/common/user/oauth/callback", controller.User{}.OauthCallback)
 		}
-		cors.POST("/common/user/oauth/providers", controller.User{}.OauthProviders)
-		cors.GET("/common/user/oauth/authorize", controller.User{}.OauthAuthorize)
 		cors.POST("/common/user/create-founder", controller.User{}.CreateFounder)
 		cors.POST("/common/user/login-info", controller.User{}.LoginInfo)
 		cors.POST("/common/user/get-user-info", controller.User{}.GetUserInfo)

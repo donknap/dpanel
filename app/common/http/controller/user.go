@@ -2,10 +2,12 @@ package controller
 
 import (
 	"log/slog"
-	"net/http"
+	http2 "net/http"
+	"strings"
 
 	"github.com/donknap/dpanel/app/common/logic"
 	"github.com/donknap/dpanel/app/common/logic/oauth"
+	"github.com/donknap/dpanel/app/common/logic/oauth/provider"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker"
@@ -231,12 +233,27 @@ func (self User) OauthCallback(http *gin.Context) {
 		"redirectURIEmpty", params.RedirectURI == "",
 	)
 
-	accessToken, err := oauth.Exchange(params.Provider, oauth.ExchangeOption{
+	driver, err := provider.New(params.Provider)
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	option := oauth.ExchangeOption{
 		Code:        params.Code,
 		State:       params.State,
 		RedirectURI: params.RedirectURI,
 		AutoLogin:   params.AutoLogin,
-	})
+	}
+	if cookie := driver.SessionID(); cookie != nil {
+		if session, err := http.Request.Cookie(cookie.Name); err == nil {
+			option.SessionID = session.Value
+			cookie.Path = http.Request.URL.EscapedPath()
+			cookie.MaxAge = -1
+			cookie.Secure = http.Request.TLS != nil || strings.EqualFold(http.GetHeader("X-Forwarded-Proto"), "https")
+			http2.SetCookie(http.Writer, cookie)
+		}
+	}
+	accessToken, err := driver.Exchange(option)
 	if err != nil {
 		if !function.IsErrorMessage(err) {
 			self.JsonResponseWithServerError(http, err)
@@ -248,35 +265,5 @@ func (self User) OauthCallback(http *gin.Context) {
 	self.JsonResponseWithoutError(http, gin.H{
 		"accessToken": accessToken,
 	})
-	return
-}
-
-func (self User) OauthProviders(http *gin.Context) {
-	result := make([]oauth.Item, 0)
-	for _, provider := range []oauth.Provider{
-		oauth.Fnnas{},
-	} {
-		if item, ok := provider.Item(); ok {
-			result = append(result, item)
-		}
-	}
-	self.JsonResponseWithoutError(http, gin.H{
-		"list": result,
-	})
-	slog.Debug("oauth providers", "count", len(result), "path", http.Request.URL.Path, "host", http.Request.Host)
-	return
-}
-
-func (self User) OauthAuthorize(ctx *gin.Context) {
-	ctx.Header("Cache-Control", "no-store")
-	ctx.Header("Referrer-Policy", "no-referrer")
-	provider := ctx.Query("provider")
-	callbackURL, err := oauth.Authorize(provider, ctx.Request)
-	if err != nil {
-		self.JsonResponseWithError(ctx, err, 500)
-		return
-	}
-	slog.Debug("oauth authorize redirect", "provider", provider, "callbackURLGenerated", callbackURL != "")
-	ctx.Redirect(http.StatusFound, callbackURL)
 	return
 }
