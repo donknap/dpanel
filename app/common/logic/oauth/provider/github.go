@@ -26,8 +26,9 @@ import (
 )
 
 var (
-	githubSessionLock sync.Mutex
-	githubClient      = &http.Client{
+	errGithubBindRequired = errors.New("github account binding required")
+	githubSessionLock     sync.Mutex
+	githubClient          = &http.Client{
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -43,28 +44,29 @@ type githubSession struct {
 }
 
 func (self Github) getApp() (*accessor.OAuthApp, error) {
-	app, err := (logic.OAuthApp{}).GetByName("thirdparty.github")
+	app, err := (logic.OAuthApp{}).GetByName(logic.SettingGroupOauthGithub)
 	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(app.Id) == "" || !strings.HasPrefix(app.Secret, function.CryptoPrefix) {
 		return nil, errors.New("invalid github oauth credentials")
 	}
+	if app.ExternalUserID == "" {
+		return nil, errGithubBindRequired
+	}
 	id, err := strconv.ParseUint(app.ExternalUserID, 10, 64)
 	if err != nil || id == 0 || strconv.FormatUint(id, 10) != app.ExternalUserID {
 		return nil, errors.New("invalid github user id")
 	}
-	callback, err := url.Parse(app.RedirectURI)
-	if err != nil || callback.Hostname() == "" || callback.User != nil || callback.Fragment != "" ||
-		(callback.Scheme != "https" && callback.Scheme != "http") {
-		return nil, errors.New("invalid github oauth redirect uri")
+	if err := app.Validate(); err != nil {
+		return nil, err
 	}
 	return app, nil
 }
 
 func (self Github) Item() (oauth.Item, bool) {
 	if _, err := self.getApp(); err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, errGithubBindRequired) {
 			slog.Error("load github oauth config", "error", err)
 		}
 		return oauth.Item{}, false

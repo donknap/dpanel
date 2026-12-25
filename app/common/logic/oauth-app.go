@@ -1,12 +1,10 @@
 package logic
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"strings"
-	"sync"
 
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
@@ -18,50 +16,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var oauthAppLock sync.Mutex
-
 type OAuthApp struct{}
-
-func (self OAuthApp) Create(name string, userId int32) (id, secret string, err error) {
-	id, secret = rand.Text(), rand.Text()
-	err = self.Save(name, accessor.OAuthApp{Id: id, Secret: secret, UserId: userId})
-	if err != nil {
-		return "", "", err
-	}
-	return id, secret, nil
-}
-
-func (self OAuthApp) Save(name string, app accessor.OAuthApp) error {
-	if strings.TrimSpace(name) == "" || strings.TrimSpace(app.Id) == "" || strings.TrimSpace(app.Secret) == "" {
-		return errors.New("oauth app name, id and secret are required")
-	}
-	oauthAppLock.Lock()
-	defer oauthAppLock.Unlock()
-	if strings.HasPrefix(name, "thirdparty.") {
-		if app.UserId != 0 || app.ExternalUserID == "" || app.RedirectURI == "" {
-			return errors.New("invalid external oauth app")
-		}
-	} else {
-		if _, err := self.getUser(app.UserId); err != nil {
-			return err
-		}
-		if _, err := self.GetByName(name); err == nil {
-			return function.ErrorMessage(define.ErrorMessageCommonIdAlreadyExists)
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-	}
-	secret, err := function.RSAEncode(app.Secret)
-	if err != nil {
-		return err
-	}
-	app.Secret = secret
-	return (Setting{}).Save(&entity.Setting{
-		GroupName: SettingGroupOauth,
-		Name:      name,
-		Value:     &accessor.SettingValueOption{OAuthApp: &app},
-	})
-}
 
 func (self OAuthApp) GetByName(name string) (*accessor.OAuthApp, error) {
 	row, err := (Setting{}).GetValue(SettingGroupOauth, name)
@@ -72,12 +27,6 @@ func (self OAuthApp) GetByName(name string) (*accessor.OAuthApp, error) {
 		return nil, errors.New("oauth app is missing")
 	}
 	return row.Value.OAuthApp, nil
-}
-
-func (self OAuthApp) Delete(name string) error {
-	oauthAppLock.Lock()
-	defer oauthAppLock.Unlock()
-	return (Setting{}).Delete(SettingGroupOauth, name)
 }
 
 func (self OAuthApp) GetClientById(id string) (*accessor.OAuthApp, error) {

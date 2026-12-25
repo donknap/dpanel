@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/donknap/dpanel/common/function"
@@ -15,6 +17,8 @@ import (
 	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
+	mobyarchive "github.com/moby/go-archive"
+	"github.com/moby/patternmatcher/ignorefile"
 )
 
 type Option func(builder *Builder) error
@@ -61,6 +65,68 @@ func WithDockerFilePath(path string) Option {
 			path = "Dockerfile"
 		}
 		self.imageBuildOption.Dockerfile = path
+		return nil
+	}
+}
+
+func WithPath(path string) Option {
+	return func(self *Builder) error {
+		if path == "" {
+			return errors.New("build directory is required")
+		}
+		dockerfile := strings.TrimPrefix(self.imageBuildOption.Dockerfile, "/")
+		if !filepath.IsLocal(dockerfile) {
+			return fmt.Errorf("invalid Dockerfile path %q", self.imageBuildOption.Dockerfile)
+		}
+		// TarWithOptions 使用 Lstat，先解析作为构建根目录的符号链接。
+		path, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+
+		dockerfile = filepath.ToSlash(filepath.Clean(dockerfile))
+		var excludes []string
+		if info, err := root.Stat(".dockerignore"); err == nil {
+			if !info.Mode().IsRegular() {
+				return errors.New(".dockerignore is not a regular file")
+			}
+			ignore, err := root.Open(".dockerignore")
+			if err != nil {
+				return err
+			}
+			excludes, err = ignorefile.ReadAll(ignore)
+			if err = errors.Join(err, ignore.Close()); err != nil {
+				return err
+			}
+			// 即使被忽略，Docker 也需要先读取这两个构建文件。
+			excludes = append(excludes, "!.dockerignore", "!"+dockerfile)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		stream, err := mobyarchive.TarWithOptions(path, &mobyarchive.TarOptions{
+			ExcludePatterns: excludes,
+			ChownOpts:       &mobyarchive.ChownOpts{UID: 0, GID: 0},
+		})
+		if err != nil {
+			return err
+		}
+		self.imageBuildOption.Dockerfile = dockerfile
+		self.buildContext = stream
+		cleanupResult := make(chan error, 1)
+		self.cleanupResults = append(self.cleanupResults, cleanupResult)
+		ctx := self.ctx
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-self.closed:
+			}
+			cleanupResult <- stream.Close()
+		}()
 		return nil
 	}
 }

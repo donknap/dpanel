@@ -95,8 +95,16 @@ func (self Setting) GetSetting(http *gin.Context) {
 		self.JsonResponseWithoutError(http, gin.H{})
 		return
 	}
-	if params.GroupName == logic.SettingGroupUser {
+	switch params.GroupName {
+	case logic.SettingGroupUser:
 		self.JsonResponseWithoutError(http, row.Value)
+		return
+	case logic.SettingGroupOauth:
+		if row.Value.OAuthApp != nil {
+			row.Value.OAuthApp.Secret = ""
+			row.Value.OAuthApp.UserId = 0
+		}
+		self.JsonResponseWithoutError(http, row.Value.OAuthApp)
 		return
 	}
 	refValue := reflect.ValueOf(row.Value).Elem()
@@ -133,6 +141,7 @@ func (self Setting) SaveConfig(http *gin.Context) {
 		System *struct {
 			WelcomeTourFinish *bool `json:"welcomeTourFinish"`
 		} `json:"system"`
+		OAuthApp     *accessor.OAuthApp           `json:"oauthApp"`
 		Theme        *accessor.ThemeConfig        `json:"theme"`
 		Console      *accessor.ThemeConsoleConfig `json:"console"`
 		Notification *accessor.Notification       `json:"notification"`
@@ -143,6 +152,27 @@ func (self Setting) SaveConfig(http *gin.Context) {
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
 		return
+	}
+
+	var oauthRow *entity.Setting
+	if app := params.OAuthApp; app != nil {
+		if err := app.Validate(); err != nil {
+			self.JsonResponseWithError(http, err, 400)
+			return
+		}
+		if app.Secret != "" {
+			secret, err := function.RSAEncode(app.Secret)
+			if err != nil {
+				self.JsonResponseWithError(http, err, 500)
+				return
+			}
+			app.Secret = secret
+		}
+		oauthRow = &entity.Setting{
+			GroupName: logic.SettingGroupOauth,
+			Name:      app.Name,
+			Value:     &accessor.SettingValueOption{OAuthApp: app},
+		}
 	}
 
 	var settingRow *entity.Setting
@@ -215,10 +245,7 @@ func (self Setting) SaveConfig(http *gin.Context) {
 		}
 	}
 
-	var settingList []*entity.Setting
-	if settingRow != nil {
-		settingList = append(settingList, settingRow)
-	}
+	var systemRow *entity.Setting
 	if params.System != nil && params.System.WelcomeTourFinish != nil {
 		system, err := logic.Setting{}.GetSystem()
 		if err != nil {
@@ -226,23 +253,26 @@ func (self Setting) SaveConfig(http *gin.Context) {
 			return
 		}
 		system.WelcomeTourFinish = *params.System.WelcomeTourFinish
-		settingList = append(settingList, &entity.Setting{
+		systemRow = &entity.Setting{
 			GroupName: logic.SettingGroupSetting,
 			Name:      logic.SettingGroupSettingSystem,
 			Value: &accessor.SettingValueOption{
 				System: &system,
 			},
-		})
+		}
 	}
 
-	for _, settingRow := range settingList {
-		if err := (logic.Setting{}).Save(settingRow); err != nil {
+	for _, row := range []*entity.Setting{oauthRow, settingRow, systemRow} {
+		if row == nil {
+			continue
+		}
+		if err := (logic.Setting{}).Save(row); err != nil {
 			self.JsonResponseWithError(http, err, 500)
 			return
 		}
 		facade.GetEvent().Publish(event.SettingSaveEvent, event.SettingPayload{
-			GroupName: settingRow.GroupName,
-			Name:      settingRow.Name,
+			GroupName: row.GroupName,
+			Name:      row.Name,
 		})
 	}
 

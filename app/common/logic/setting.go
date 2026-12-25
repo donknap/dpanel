@@ -57,20 +57,18 @@ var (
 // oauth 相关
 
 var (
-	SettingGroupOauth = "oauth"
+	SettingGroupOauth       = "oauth"
+	SettingGroupOauthGithub = "thirdparty.github"
 )
 
 type Setting struct {
 }
 
 func (self Setting) Save(settingRow *entity.Setting) error {
-	oldSetting, err := dao.Setting.Where(
+	oldSetting, _ := dao.Setting.Where(
 		dao.Setting.GroupName.Eq(settingRow.GroupName),
 		dao.Setting.Name.Eq(settingRow.Name),
 	).First()
-	if err != nil {
-		return err
-	}
 	if oldSetting == nil {
 		err := dao.Setting.Create(settingRow)
 		if err != nil {

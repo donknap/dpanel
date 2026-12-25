@@ -21,23 +21,29 @@ import (
 )
 
 func (self Docker) Build(sdk *docker.Client, wsBuffer *ws.ProgressPip, task accessor.ImageSettingOption) (string, string, error) {
-
-	// 如果是 git 指定根目录后在仓库中体现 url#branch:path，Dockerfile 无需要再拼接
-	// 如果是 zip 指定根目录后在解包的时候会只保存根目录下的文件，无需要再拼接
-	b, err := build.New(
+	options := []build.Option{
 		build.WithSdk(sdk),
 		build.WithContext(wsBuffer.Context()),
 		build.WithDockerFilePath(task.BuildDockerfileName),
-		build.WithDockerFileContent([]byte(task.BuildDockerfileContent)),
-		build.WithGitUrl(task.BuildGit),
-		build.WithZipFilePath(task.BuildDockerfileRoot, task.BuildZip),
 		build.WithTag(function.PluckArrayWalk(task.Tags, func(item accessor.ImageSettingTag) (string, bool) {
 			return item.Uri(), true
 		})...),
 		build.WithArgs(task.BuildArgs...),
 		build.WithPull(task.BuildPull),
 		build.WithLabels(task.BuildLabels...),
-	)
+	}
+	// 未记录构建类型的旧任务，仅在目录是唯一构建源时上传本地文件。
+	if task.BuildType == "path" || (task.BuildType == "" && task.BuildPath != "" &&
+		task.BuildGit == "" && task.BuildZip == "" && task.BuildDockerfileContent == "") {
+		options = append(options, build.WithPath(task.BuildPath))
+	} else {
+		options = append(options,
+			build.WithDockerFileContent([]byte(task.BuildDockerfileContent)),
+			build.WithGitUrl(task.BuildGit),
+			build.WithZipFilePath(task.BuildDockerfileRoot, task.BuildZip),
+		)
+	}
+	b, err := build.New(options...)
 	if err != nil {
 		return "", "", err
 	}

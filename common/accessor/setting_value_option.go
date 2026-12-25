@@ -1,6 +1,9 @@
 package accessor
 
 import (
+	"errors"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -31,11 +34,25 @@ type SettingValueOption struct {
 }
 
 type OAuthApp struct {
+	Name           string `json:"name"`
 	Id             string `json:"id"`
-	Secret         string `json:"secret"`
+	Secret         string `json:"secret,omitempty"`
 	UserId         int32  `json:"userId,omitempty"`
 	ExternalUserID string `json:"externalUserId,omitempty"`
 	RedirectURI    string `json:"redirectUri,omitempty"`
+}
+
+func (self OAuthApp) Validate() error {
+	// 面板签发的客户端凭据可以不配置回调地址。
+	if self.RedirectURI == "" && !strings.HasPrefix(self.Name, "thirdparty.") {
+		return nil
+	}
+	callback, err := url.Parse(self.RedirectURI)
+	if err != nil || callback.Hostname() == "" || callback.User != nil || callback.Fragment != "" ||
+		(callback.Scheme != "https" && callback.Scheme != "http") {
+		return errors.New("invalid oauth redirect uri")
+	}
+	return nil
 }
 
 type System struct {
