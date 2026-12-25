@@ -101,8 +101,7 @@ func (self Setting) GetSetting(http *gin.Context) {
 		return
 	case logic.SettingGroupOauth:
 		if row.Value.OAuthApp != nil {
-			row.Value.OAuthApp.Secret = ""
-			row.Value.OAuthApp.UserId = 0
+			row.Value.OAuthApp.Secret = function.MaskSensitiveValue(row.Value.OAuthApp.Secret)
 		}
 		self.JsonResponseWithoutError(http, row.Value.OAuthApp)
 		return
@@ -160,7 +159,18 @@ func (self Setting) SaveConfig(http *gin.Context) {
 			self.JsonResponseWithError(http, err, 400)
 			return
 		}
-		if app.Secret != "" {
+		if function.IsSensitivePlaceholder(app.Secret) {
+			oldApp, err := (logic.OAuthApp{}).GetByName(app.Name)
+			if err != nil {
+				self.JsonResponseWithError(http, err, 500)
+				return
+			}
+			if oldApp.Id != app.Id || oldApp.Secret == "" {
+				self.JsonResponseWithError(http, fmt.Errorf("invalid oauth client secret"), 400)
+				return
+			}
+			app.Secret = oldApp.Secret
+		} else if app.Secret != "" {
 			secret, err := function.RSAEncode(app.Secret)
 			if err != nil {
 				self.JsonResponseWithError(http, err, 500)

@@ -13,6 +13,7 @@ import (
 
 type Handler struct {
 	ls      *LsCommand
+	find    *FindCommand
 	users   *UsersCommand
 	du      *DuCommand
 	cp      *CpCommand
@@ -28,6 +29,7 @@ type options struct {
 	containerPID string
 	root         string
 	path         string
+	name         string
 	source       string
 	target       string
 	mode         string
@@ -43,19 +45,23 @@ func New() *Handler {
 	users := NewUsersCommand()
 	cp := NewCpCommand()
 	return &Handler{
-		ls: NewLsCommand(users), users: users, du: NewDuCommand(), cp: cp, mv: NewMvCommand(cp),
+		ls: NewLsCommand(users), find: NewFindCommand(users), users: users, du: NewDuCommand(), cp: cp, mv: NewMvCommand(cp),
 		mkdir: NewMkdirCommand(), rm: NewRmCommand(), chmod: NewChmodCommand(), chown: NewChownCommand(),
 		chtimes: NewChtimesCommand(),
 	}
 }
 
-func newOptions(args []string) (options, error) {
+func newOptions(command string, args []string) (options, error) {
 	option := options{}
 	values := make(map[string]string)
 	for len(args) > 0 {
 		name := args[0]
 		args = args[1:]
 		switch name {
+		case "--name":
+			if command != findCommandName {
+				return option, fmt.Errorf("unknown option: %s", name)
+			}
 		case "--overwrite":
 			if option.overwrite {
 				return option, fmt.Errorf("duplicate option: %s", name)
@@ -75,7 +81,7 @@ func newOptions(args []string) (options, error) {
 		if _, ok := values[name]; ok {
 			return option, fmt.Errorf("duplicate option: %s", name)
 		}
-		if len(args) == 0 {
+		if len(args) == 0 || (name == "--name" && args[0] == "") {
 			return option, fmt.Errorf("option %s requires a value", name)
 		}
 		values[name] = args[0]
@@ -84,6 +90,7 @@ func newOptions(args []string) (options, error) {
 	option.containerPID = values["--container-pid"]
 	option.root = values["--root"]
 	option.path = values["--path"]
+	option.name = values["--name"]
 	option.source = values["--source"]
 	option.target = values["--target"]
 	option.mode = values["--mode"]
@@ -94,11 +101,11 @@ func newOptions(args []string) (options, error) {
 	return option, nil
 }
 
-func (self *Handler) Handle(_ context.Context, args []string) (any, error) {
+func (self *Handler) Handle(ctx context.Context, args []string) (any, error) {
 	if len(args) == 0 {
 		return nil, errors.New("fs operation is required")
 	}
-	option, err := newOptions(args[1:])
+	option, err := newOptions(args[0], args[1:])
 	if err != nil {
 		return nil, err
 	}
@@ -146,6 +153,8 @@ func (self *Handler) Handle(_ context.Context, args []string) (any, error) {
 	switch args[0] {
 	case self.ls.Name:
 		return self.ls.Run(root, option)
+	case self.find.Name:
+		return self.find.Run(ctx, root, option)
 	case self.users.Name:
 		return self.users.Run(root, option)
 	case self.du.Name:

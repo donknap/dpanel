@@ -14,6 +14,7 @@ import (
 	"github.com/donknap/dpanel/common/service/agent/factor"
 	archiveservice "github.com/donknap/dpanel/common/service/archive"
 	"github.com/donknap/dpanel/common/service/docker"
+	"github.com/donknap/dpanel/common/service/fs/afs"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
@@ -288,6 +289,41 @@ func (self Explorer) GetPathList(http *gin.Context) {
 		"list":        fileList,
 		"rootDirs":    rootDirs,
 	})
+}
+
+func (self Explorer) SearchPathList(http *gin.Context) {
+	type ParamsValidate struct {
+		MountPoint logic.ExplorerMountPoint `json:"mountPoint" binding:"required"`
+		Path       string                   `json:"path" binding:"required"`
+		Name       string                   `json:"name"`
+	}
+	params := ParamsValidate{}
+	if !self.Validate(http, &params) {
+		return
+	}
+	dockerSdk, err := docker.NewClientWithUser(http)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	ctx := http.Request.Context()
+	fileSystem, err := (logic.Explorer{}).Afs(ctx, params.MountPoint, dockerSdk)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	fileList, err := fileSystem.Find(ctx, params.Path, afs.FindOption{Name: params.Name})
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	for _, item := range fileList {
+		if ctx.Err() != nil {
+			return
+		}
+		item.Sha256 = item.Fingerprint()
+	}
+	self.JsonResponseWithoutError(http, gin.H{"list": fileList})
 }
 
 func (self Explorer) GetPathSize(http *gin.Context) {

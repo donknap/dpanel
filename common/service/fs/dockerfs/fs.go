@@ -2,6 +2,7 @@ package dockerfs
 
 import (
 	"archive/tar"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/errdefs"
+	agentTypes "github.com/donknap/dpanel/app/agent/types"
 	serviceAgent "github.com/donknap/dpanel/common/service/agent"
 	archiveservice "github.com/donknap/dpanel/common/service/archive"
 	"github.com/donknap/dpanel/common/service/docker"
@@ -349,16 +351,20 @@ func (self *Fs) readDirFromContainer(rootPath string) ([]os.FileInfo, error) {
 	}
 	fileList := make([]os.FileInfo, 0, len(result))
 	for _, item := range result {
-		fileData := &fsdata.FileData{
-			Path: path.Join(rootPath, item.Name), Name: item.Name, Size: item.Size,
-			UID: item.UID, GID: item.GID, Mod: item.Mode, ModStr: item.ModeText,
-			Change: fsdata.ChangeDefault, ModTime: item.ModTime, User: item.User,
-			Group: item.Group, LinkName: item.LinkName, IsDir: item.Mode.IsDir(),
-			IsSymlink: item.Mode&os.ModeSymlink != 0,
-		}
-		fileList = append(fileList, fsdata.NewFileInfo(fileData))
+		item.Path = path.Join(rootPath, item.Name)
+		fileList = append(fileList, fsdata.NewFileInfo(self.fileData(item)))
 	}
 	return fileList, nil
+}
+
+func (self *Fs) fileData(item agentTypes.FileData) *fsdata.FileData {
+	return &fsdata.FileData{
+		Path: item.Path, Name: item.Name, Size: item.Size,
+		UID: item.UID, GID: item.GID, Mod: item.Mode, ModStr: item.ModeText,
+		Change: fsdata.ChangeDefault, ModTime: item.ModTime, User: item.User,
+		Group: item.Group, LinkName: item.LinkName, IsDir: item.Mode.IsDir(),
+		IsSymlink: item.Mode&os.ModeSymlink != 0,
+	}
 }
 
 func (self *Fs) ReadDir(name string) ([]os.FileInfo, error) {
@@ -366,33 +372,36 @@ func (self *Fs) ReadDir(name string) ([]os.FileInfo, error) {
 	if err != nil || self.targetType != targetTypeContainer {
 		return fileList, err
 	}
-	changeList, err := self.sdk.Client.ContainerDiff(self.sdk.Ctx, self.targetContainerName)
-	if err != nil {
-		return fileList, nil
-	}
-	changes := make(map[string]container.FilesystemChange, len(changeList))
-	for _, change := range changeList {
-		changes[change.Path] = change
-	}
+	changeMap := self.changeMap(self.sdk.Ctx)
 	for _, info := range fileList {
 		data, ok := info.Sys().(*fsdata.FileData)
 		if !ok {
 			continue
 		}
-		change, ok := changes[data.Path]
-		if !ok {
-			continue
-		}
-		switch int(change.Kind) {
-		case 0:
-			data.Change = fsdata.ChangeModified
-		case 1:
-			data.Change = fsdata.ChangeAdd
-		case 2:
-			data.Change = fsdata.ChangeDeleted
+		if change, ok := changeMap[data.Path]; ok {
+			data.Change = change
 		}
 	}
 	return fileList, nil
+}
+
+func (self *Fs) changeMap(ctx context.Context) map[string]fsdata.ChangeType {
+	changeList, err := self.sdk.Client.ContainerDiff(ctx, self.targetContainerName)
+	if err != nil {
+		return nil
+	}
+	result := make(map[string]fsdata.ChangeType, len(changeList))
+	for _, change := range changeList {
+		switch int(change.Kind) {
+		case 0:
+			result[change.Path] = fsdata.ChangeModified
+		case 1:
+			result[change.Path] = fsdata.ChangeAdd
+		case 2:
+			result[change.Path] = fsdata.ChangeDeleted
+		}
+	}
+	return result
 }
 
 func (self *Fs) List(name string) ([]*fsdata.FileData, error) {
@@ -409,14 +418,58 @@ func (self *Fs) List(name string) ([]*fsdata.FileData, error) {
 		clone := *data
 		result = append(result, &clone)
 	}
-	if self.targetType != targetTypeContainer {
-		return result, nil
+	if err = self.markVolume(self.sdk.Ctx, result); err != nil {
+		return nil, err
 	}
-	containerInfo, err := self.sdk.Client.ContainerInspect(self.sdk.Ctx, self.targetContainerName)
+	return result, nil
+}
+
+func (self *Fs) Find(ctx context.Context, name string, option serviceafs.FindOption) ([]*fsdata.FileData, error) {
+	name, err := self.pathName(name)
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range result {
+	target, err := self.agentTarget()
+	if err != nil {
+		return nil, err
+	}
+	fileList, err := self.client.Fs.Find(ctx, target, name, &serviceAgent.FsFindOption{Name: option.Name})
+	if err != nil {
+		return nil, err
+	}
+	result := make([]*fsdata.FileData, 0, len(fileList))
+	if len(fileList) == 0 {
+		return result, nil
+	}
+	var changeMap map[string]fsdata.ChangeType
+	if self.targetType == targetTypeContainer {
+		changeMap = self.changeMap(ctx)
+	}
+	for _, item := range fileList {
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+		data := self.fileData(item)
+		if change, ok := changeMap[data.Path]; ok {
+			data.Change = change
+		}
+		result = append(result, data)
+	}
+	if err = self.markVolume(ctx, result); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (self *Fs) markVolume(ctx context.Context, fileList []*fsdata.FileData) error {
+	if self.targetType != targetTypeContainer {
+		return nil
+	}
+	containerInfo, err := self.sdk.Client.ContainerInspect(ctx, self.targetContainerName)
+	if err != nil {
+		return err
+	}
+	for _, item := range fileList {
 		for _, mount := range containerInfo.Mounts {
 			if item.Path == mount.Destination || strings.HasPrefix(item.Path, strings.TrimSuffix(mount.Destination, "/")+"/") {
 				item.Change = fsdata.ChangeVolume
@@ -424,7 +477,7 @@ func (self *Fs) List(name string) ([]*fsdata.FileData, error) {
 			}
 		}
 	}
-	return result, nil
+	return nil
 }
 
 func (self *Fs) Info(name string) (*fsdata.FileData, error) {

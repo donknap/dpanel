@@ -34,12 +34,13 @@ type SettingValueOption struct {
 }
 
 type OAuthApp struct {
-	Name           string `json:"name"`
-	Id             string `json:"id"`
-	Secret         string `json:"secret,omitempty"`
-	UserId         int32  `json:"userId,omitempty"`
-	ExternalUserID string `json:"externalUserId,omitempty"`
-	RedirectURI    string `json:"redirectUri,omitempty"`
+	Name             string `json:"name"`
+	Id               string `json:"id"`
+	Secret           string `json:"secret"`
+	UserId           int32  `json:"userId"`
+	ExternalUserID   string `json:"externalUserId"`
+	ExternalUsername string `json:"externalUsername"`
+	RedirectURI      string `json:"redirectUri"`
 }
 
 func (self OAuthApp) Validate() error {

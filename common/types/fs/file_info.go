@@ -1,6 +1,9 @@
 package fs
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"io/fs"
 	"os"
 	"time"
@@ -37,6 +40,19 @@ type FileData struct {
 	LinkName  string      `json:"linkName"`
 	IsDir     bool        `json:"isDir"`
 	IsSymlink bool        `json:"isSymlink"`
+	Sha256    string      `json:"sha256,omitempty"` // 大小和修改时间的指纹，不是文件内容校验值。
+}
+
+// Fingerprint 用普通文件的字节数和 Unix 纳秒时间生成指纹，不读取文件内容。
+func (self *FileData) Fingerprint() string {
+	if !self.Mod.IsRegular() {
+		return ""
+	}
+	var metadata [16]byte
+	binary.BigEndian.PutUint64(metadata[:8], uint64(self.Size))
+	binary.BigEndian.PutUint64(metadata[8:], uint64(self.ModTime.UnixNano()))
+	sum := sha256.Sum256(metadata[:])
+	return hex.EncodeToString(sum[:])
 }
 
 func (self *FileData) CheckIsSymlink() bool {

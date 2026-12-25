@@ -1,6 +1,7 @@
 package hostfs
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -143,12 +144,16 @@ func (self *Fs) OpenFile(name string, flag int, perm os.FileMode) (afero.File, e
 }
 
 func (self *Fs) ReadDir(name string) ([]os.FileInfo, error) {
+	return self.readDir(context.Background(), name)
+}
+
+func (self *Fs) readDir(ctx context.Context, name string) ([]os.FileInfo, error) {
 	if self.sftpClient != nil {
 		name, err := self.pathName(name)
 		if err != nil {
 			return nil, pathError("readdir", name, err)
 		}
-		return self.sftpClient.ReadDir(name)
+		return self.sftpClient.ReadDirContext(ctx, name)
 	}
 	virtualName, err := self.pathName(name)
 	if err != nil {
@@ -185,6 +190,57 @@ func (self *Fs) List(name string) ([]*fs.FileData, error) {
 	result := make([]*fs.FileData, 0, len(entries))
 	for _, entry := range entries {
 		result = append(result, self.fileData(path.Join(name, entry.Name()), entry, users, groups))
+	}
+	return result, nil
+}
+
+func (self *Fs) Find(ctx context.Context, name string, option serviceafs.FindOption) ([]*fs.FileData, error) {
+	start, err := self.pathName(name)
+	if err != nil {
+		return nil, pathError("find", name, err)
+	}
+	info, err := self.lstat(start)
+	if err != nil {
+		return nil, err
+	}
+	users, groups := self.identityNames()
+	result := make([]*fs.FileData, 0)
+	var walk func(string, os.FileInfo) error
+	walk = func(filePath string, info os.FileInfo) error {
+		err := ctx.Err()
+		if err != nil {
+			return err
+		}
+		match := true
+		if option.Name != "" {
+			match, err = path.Match(option.Name, path.Base(filePath))
+			if err != nil {
+				return fmt.Errorf("invalid name pattern: %w", err)
+			}
+		}
+		// 名称只过滤结果，不裁剪子树；起始目录本身不列入结果。
+		if match && (filePath != start || !info.IsDir()) {
+			result = append(result, self.fileData(filePath, info, users, groups))
+		}
+		if !info.IsDir() {
+			return nil
+		}
+		entries, err := self.readDir(ctx, filePath)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err = walk(path.Join(filePath, entry.Name()), entry); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err = walk(start, info); err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

@@ -7,6 +7,7 @@ import (
 
 type FileData struct {
 	Name     string      `json:"name"`
+	Path     string      `json:"path,omitempty"`
 	Size     int64       `json:"size"`
 	Mode     os.FileMode `json:"mode"`
 	ModeText string      `json:"modeText"`

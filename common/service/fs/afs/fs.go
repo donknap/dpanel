@@ -1,6 +1,7 @@
 package afs
 
 import (
+	"context"
 	"os"
 
 	"github.com/donknap/dpanel/common/types/fs"
@@ -10,6 +11,10 @@ import (
 type TransferFile struct {
 	Source string
 	Target string
+}
+
+type FindOption struct {
+	Name string
 }
 
 type ReadFs interface {
@@ -32,6 +37,7 @@ type ReadFs interface {
 type Fs interface {
 	ReadFs
 	afero.Fs
+	Find(ctx context.Context, name string, option FindOption) ([]*fs.FileData, error)
 	RemoveAll(string) error
 	Copy(source, target string, overwrite bool) error
 	Move(source, target string, overwrite bool) error

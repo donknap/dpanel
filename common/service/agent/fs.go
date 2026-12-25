@@ -77,6 +77,22 @@ func (self *Fs) List(ctx context.Context, target FsTarget, path string) ([]agent
 	return result, nil
 }
 
+type FsFindOption struct {
+	Name string
+}
+
+func (self *Fs) Find(ctx context.Context, target FsTarget, path string, option *FsFindOption) ([]agentTypes.FileData, error) {
+	args := []string{"fs", "find", "--path", path}
+	if option != nil && option.Name != "" {
+		args = append(args, "--name", option.Name)
+	}
+	result := make([]agentTypes.FileData, 0)
+	if err := self.exec(ctx, target, &result, args...); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (self *Fs) Size(ctx context.Context, target FsTarget, path string) (agentTypes.SizeData, error) {
 	result := agentTypes.SizeData{}
 	if err := self.exec(ctx, target, &result, "fs", "du", "--path", path); err != nil {

@@ -126,6 +126,7 @@ func (provider *Provider) Register(httpServer *httpserver.Server) {
 
 		// 文件相关
 		cors.POST("/common/explorer/get-path-list", controller.Explorer{}.GetPathList)
+		cors.POST("/common/explorer/search-path-list", controller.Explorer{}.SearchPathList)
 		cors.POST("/common/explorer/get-path-size", controller.Explorer{}.GetPathSize)
 		cors.POST("/common/explorer/get-user-list", controller.Explorer{}.GetUserList)
 		cors.POST("/common/explorer/get-content", controller.Explorer{}.GetContent)
