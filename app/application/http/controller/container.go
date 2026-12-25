@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -30,9 +31,9 @@ import (
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/donknap/dpanel/common/types/event"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/mholt/archives"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
-	"github.com/patrickmn/go-cache"
 	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 	"gorm.io/datatypes"
@@ -572,20 +573,28 @@ func (self Container) Delete(http *gin.Context) {
 
 func (self Container) Export(http *gin.Context) {
 	type ParamsValidate struct {
-		Md5                  string `json:"md5"`
-		EnableExportToPath   bool   `json:"enableExportToPath"`
-		EnableExportCompress bool   `json:"enableExportCompress"`
+		Md5            string                `json:"md5"`
+		DownloadOption logic2.DownloadOption `json:"downloadOption"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
 		return
 	}
-	containerInfo, err := docker.Sdk.Client.ContainerInspect(docker.Sdk.Ctx, params.Md5)
+	if params.DownloadOption.Mode == logic2.DownloadModeStream {
+		self.JsonResponseWithError(http, logic2.ErrDownloadStreamUnsupported, 400)
+		return
+	}
+	sdk, err := docker.NewClientWithUser(http)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	out, err := docker.Sdk.Client.ContainerExport(docker.Sdk.Ctx, containerInfo.ID)
+	containerInfo, err := sdk.Client.ContainerInspect(sdk.Ctx, params.Md5)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	out, err := sdk.Client.ContainerExport(sdk.Ctx, containerInfo.ID)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
@@ -594,51 +603,47 @@ func (self Container) Export(http *gin.Context) {
 		_ = out.Close()
 	}()
 	fileName := strings.Trim(containerInfo.Name, "/") + "-" + time.Now().Format(define.DateYmdHis) + ".tar"
-	if params.EnableExportCompress {
+	if params.DownloadOption.EnableCompress {
 		fileName += ".zst"
+	}
+	attach := logic2.Attach{}
+	if params.DownloadOption.Mode == logic2.DownloadModeAndDelete {
+		// 延迟清理的副本不能与同秒导出的保留文件共用路径。
+		attach = logic2.Attach{FileName: fileName, ContentType: "application/octet-stream"}
+		fileName = uuid.NewString()
 	}
 	exportSaveFile, err := storage.Local{}.CreateSaveFile("export/container/" + fileName)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	defer func() {
-		_ = exportSaveFile.Close()
-	}()
-	if params.EnableExportCompress {
+	if params.DownloadOption.EnableCompress {
 		compression := archives.Zstd{}
-		cw, err := compression.OpenWriter(exportSaveFile)
-		if err != nil {
-			self.JsonResponseWithError(http, err, 500)
-			return
+		var cw io.WriteCloser
+		cw, err = compression.OpenWriter(exportSaveFile)
+		if err == nil {
+			_, err = io.Copy(cw, out)
+			err = errors.Join(err, cw.Close())
 		}
-		defer func() {
-			_ = cw.Close()
-		}()
-		_, err = io.Copy(cw, out)
 	} else {
 		_, err = io.Copy(exportSaveFile, out)
-		if err != nil {
-			self.JsonResponseWithError(http, err, 500)
-			return
-		}
 	}
-
-	if params.EnableExportToPath {
-		self.JsonResponseWithoutError(http, gin.H{
-			"saveUrl": exportSaveFile.Name(),
-		})
-		return
+	err = errors.Join(err, exportSaveFile.Close())
+	if err == nil {
+		err = params.DownloadOption.SetExportExpireTime(exportSaveFile.Name())
 	}
-	downloadUrl, err := logic2.Attach{}.PreDownload(exportSaveFile.Name(), cache.DefaultExpiration)
+	var result *logic2.DownloadResult
+	if err == nil {
+		result, err = attach.PreDownload(exportSaveFile.Name(), params.DownloadOption)
+	}
 	if err != nil {
+		if params.DownloadOption.Mode == logic2.DownloadModeAndDelete {
+			err = errors.Join(err, os.Remove(exportSaveFile.Name()))
+		}
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	self.JsonResponseWithoutError(http, gin.H{
-		"saveUrl":     exportSaveFile.Name(),
-		"downloadUrl": downloadUrl,
-	})
+	self.JsonResponseWithoutError(http, result)
 }
 
 func (self Container) Commit(http *gin.Context) {

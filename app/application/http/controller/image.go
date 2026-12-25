@@ -3,7 +3,6 @@ package controller
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,8 +30,8 @@ import (
 	"github.com/donknap/dpanel/common/service/ws"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/mholt/archives"
-	"github.com/patrickmn/go-cache"
 	"github.com/we7coreteam/w7-rangine-go/v2/src/http/controller"
 )
 
@@ -486,12 +485,15 @@ func (self Image) Prune(http *gin.Context) {
 
 func (self Image) Export(http *gin.Context) {
 	type ParamsValidate struct {
-		Md5                  []string `json:"md5" binding:"required"`
-		EnableExportToPath   bool     `json:"enableExportToPath"` // 开启后只存储到服务路径，不通过浏览器下载
-		EnableExportCompress bool     `json:"enableExportCompress"`
+		Md5            []string              `json:"md5" binding:"required"`
+		DownloadOption logic2.DownloadOption `json:"downloadOption"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
+		return
+	}
+	if params.DownloadOption.Mode == logic2.DownloadModeStream {
+		self.JsonResponseWithError(http, logic2.ErrDownloadStreamUnsupported, 400)
 		return
 	}
 
@@ -501,14 +503,16 @@ func (self Image) Export(http *gin.Context) {
 		return strings.ReplaceAll(imageDetail.ImageName, "-", "_"), true
 	}), "-"), time.Now().Format(define.DateYmdHis))
 
-	if params.EnableExportCompress {
+	if params.DownloadOption.EnableCompress {
 		fileName += ".gz"
 	}
 
-	ctx, cancel := context.WithCancel(docker.Sdk.Ctx)
-	defer cancel()
-
-	out, err := docker.Sdk.Client.ImageSave(ctx, params.Md5)
+	sdk, err := docker.NewClientWithUser(http)
+	if err != nil {
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	out, err := sdk.Client.ImageSave(sdk.Ctx, params.Md5)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
@@ -517,51 +521,42 @@ func (self Image) Export(http *gin.Context) {
 		_ = out.Close()
 	}()
 
+	attach := logic2.Attach{}
+	if params.DownloadOption.Mode == logic2.DownloadModeAndDelete {
+		attach = logic2.Attach{FileName: fileName, ContentType: "application/octet-stream"}
+		fileName = uuid.NewString()
+	}
 	exportSaveFile, err := storage.Local{}.CreateSaveFile(filepath.Join("export", "image", fileName))
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	defer func() {
-		_ = exportSaveFile.Close()
-	}()
-
-	if params.EnableExportCompress {
+	if params.DownloadOption.EnableCompress {
 		// 由于 zstd 是从 20 版本后才支持这里为了兼容还是保持 gz
 		compression := archives.Gz{}
-		cw, err := compression.OpenWriter(exportSaveFile)
-		if err != nil {
-			self.JsonResponseWithError(http, err, 500)
-			return
+		var cw io.WriteCloser
+		cw, err = compression.OpenWriter(exportSaveFile)
+		if err == nil {
+			_, err = io.Copy(cw, out)
+			err = errors.Join(err, cw.Close())
 		}
-		defer func() {
-			_ = cw.Close()
-		}()
-		_, err = io.Copy(cw, out)
 	} else {
 		_, err = io.Copy(exportSaveFile, out)
 	}
-
+	err = errors.Join(err, exportSaveFile.Close())
+	if err == nil {
+		err = params.DownloadOption.SetExportExpireTime(exportSaveFile.Name())
+	}
+	var result *logic2.DownloadResult
+	if err == nil {
+		result, err = attach.PreDownload(exportSaveFile.Name(), params.DownloadOption)
+	}
 	if err != nil {
+		if params.DownloadOption.Mode == logic2.DownloadModeAndDelete {
+			err = errors.Join(err, os.Remove(exportSaveFile.Name()))
+		}
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-
-	if params.EnableExportToPath {
-		self.JsonResponseWithoutError(http, gin.H{
-			"saveUrl": exportSaveFile.Name(),
-		})
-		return
-	}
-
-	downloadUrl, err := logic2.Attach{}.PreDownload(exportSaveFile.Name(), cache.DefaultExpiration, true)
-	if err != nil {
-		self.JsonResponseWithError(http, err, 500)
-		return
-	}
-	self.JsonResponseWithoutError(http, gin.H{
-		"saveUrl":     exportSaveFile.Name(),
-		"downloadUrl": downloadUrl,
-	})
-	return
+	self.JsonResponseWithoutError(http, result)
 }

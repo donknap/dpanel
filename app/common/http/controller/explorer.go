@@ -3,6 +3,7 @@ package controller
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime"
 	"os"
 	"path"
@@ -26,9 +27,9 @@ type Explorer struct {
 
 func (self Explorer) Export(http *gin.Context) {
 	type ParamsValidate struct {
-		MountPoint        logic.ExplorerMountPoint `json:"mountPoint" binding:"required"`
-		FileList          []string                 `json:"fileList" binding:"required"`
-		ExportToPanelPath bool                     `json:"enableExportToPath"`
+		MountPoint     logic.ExplorerMountPoint `json:"mountPoint" binding:"required"`
+		FileList       []string                 `json:"fileList" binding:"required"`
+		DownloadOption logic.DownloadOption     `json:"downloadOption"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
@@ -48,20 +49,35 @@ func (self Explorer) Export(http *gin.Context) {
 	fileSystem, err := (logic.Explorer{}).Afs(http, params.MountPoint, dockerSdk)
 	var download *logic.ExplorerDownload
 	if err == nil {
-		download, err = (logic.Explorer{}).Export(fileSystem, params.FileList, params.ExportToPanelPath)
+		download, err = (logic.Explorer{}).Export(fileSystem, params.FileList, params.DownloadOption)
 	}
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	if download == nil {
-		self.JsonSuccessResponse(http)
+	if params.DownloadOption.Mode == logic.DownloadModeStream {
+		defer func() {
+			if err := os.Remove(download.FilePath); err != nil {
+				slog.Warn("delete explorer stream file failed", "path", download.FilePath, "error", err)
+			}
+		}()
+		http.Header("Content-Type", download.Attach.ContentType)
+		http.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": download.Attach.FileName}))
+		http.File(download.FilePath)
 		return
 	}
-	defer download.Close()
-	http.Header("Content-Type", download.ContentType)
-	http.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": download.FileName}))
-	http.File(download.Name())
+	var result *logic.DownloadResult
+	if err = params.DownloadOption.SetExportExpireTime(download.FilePath); err == nil {
+		result, err = download.Attach.PreDownload(download.FilePath, params.DownloadOption)
+	}
+	if err != nil {
+		if params.DownloadOption.Mode == logic.DownloadModeAndDelete {
+			err = errors.Join(err, os.Remove(download.FilePath))
+		}
+		self.JsonResponseWithError(http, err, 500)
+		return
+	}
+	self.JsonResponseWithoutError(http, result)
 }
 
 func (self Explorer) ImportFileContent(http *gin.Context) {

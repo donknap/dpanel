@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"log/slog"
+	"mime"
 	"path/filepath"
 
 	"github.com/donknap/dpanel/app/common/logic"
@@ -97,12 +98,11 @@ func (self Attach) Download(http *gin.Context) {
 		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), 500)
 		return
 	}
-	http.FileAttachment(task.FilePath, filepath.Base(task.FilePath))
-	if task.DeleteAfterDownload {
-		storage.Cache.Delete(cacheKey)
-		if err := function.SafeDelete(storage.Local{}.GetSaveRootPath(), task.FilePath); err != nil {
-			slog.Warn("delete attach download file after download failed", "path", task.FilePath, "error", err)
-		}
+	if task.FileName == "" {
+		http.FileAttachment(task.FilePath, filepath.Base(task.FilePath))
+	} else {
+		http.Header("Content-Type", task.ContentType)
+		http.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": task.FileName}))
+		http.File(task.FilePath)
 	}
-	return
 }

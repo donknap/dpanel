@@ -165,17 +165,25 @@ func (self Log) GetList(http *gin.Context) {
 }
 
 func (self Log) Download(httpContext *gin.Context) {
+	type ParamsValidate struct {
+		DownloadOption logic.DownloadOption `json:"downloadOption"`
+	}
+	params := ParamsValidate{}
+	if httpContext.Request.ContentLength != 0 && !self.Validate(httpContext, &params) {
+		return
+	}
 	path := (logic.SystemLog{}).PanelLogFilePath()
 	if _, err := os.Stat(path); err != nil {
 		self.JsonResponseWithError(httpContext, err, http.StatusInternalServerError)
 		return
 	}
-	downloadUrl, err := (logic.Attach{}).PreDownload(path, time.Second*10)
+	params.DownloadOption.ExpireTime = 10 * time.Second
+	result, err := (logic.Attach{}).PreDownload(path, params.DownloadOption)
 	if err != nil {
 		self.JsonResponseWithError(httpContext, err, http.StatusInternalServerError)
 		return
 	}
-	self.JsonResponseWithoutError(httpContext, gin.H{"downloadUrl": downloadUrl})
+	self.JsonResponseWithoutError(httpContext, result)
 }
 
 func (self Log) Prune(httpContext *gin.Context) {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,6 @@ import (
 	"github.com/donknap/dpanel/common/service/fs/dockerfs"
 	"github.com/donknap/dpanel/common/service/fs/hostfs"
 	"github.com/donknap/dpanel/common/service/fs/tempfs"
-	"github.com/donknap/dpanel/common/service/notice"
 	serviceSsh "github.com/donknap/dpanel/common/service/ssh"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
@@ -223,100 +223,93 @@ type ExplorerContent struct {
 }
 
 type ExplorerDownload struct {
-	*os.File
-	path        string
-	FileName    string
-	ContentType string
+	FilePath string
+	Attach   Attach
 }
 
-func (self *ExplorerDownload) Close() error {
-	return errors.Join(self.File.Close(), os.Remove(self.path))
-}
-
-func (self Explorer) Export(fileSystem serviceafs.Fs, fileList []string, exportToPanelPath bool) (*ExplorerDownload, error) {
+func (self Explorer) Export(fileSystem serviceafs.Fs, fileList []string, option DownloadOption) (*ExplorerDownload, error) {
 	if len(fileList) == 0 {
 		return nil, errors.New("export file list is empty")
 	}
-	if !exportToPanelPath && len(fileList) == 1 {
+	download := &ExplorerDownload{}
+	enableCompress := option.EnableCompress || len(fileList) > 1
+	if !enableCompress {
 		info, _, err := fileSystem.LstatIfPossible(fileList[0])
 		if err != nil {
 			return nil, err
 		}
-		if info.Mode().IsRegular() {
-			target, err := storage.Local{}.CreateTempFile("")
-			if err != nil {
-				return nil, err
-			}
-			targetPath := target.Name()
-			if err = target.Close(); err != nil {
-				_ = os.Remove(targetPath)
-				return nil, err
-			}
-			if err = fileSystem.Export([]serviceafs.TransferFile{{Source: fileList[0], Target: targetPath}}); err != nil {
-				_ = os.Remove(targetPath)
-				return nil, err
-			}
-			target, err = os.Open(targetPath)
-			if err != nil {
-				_ = os.Remove(targetPath)
-				return nil, err
-			}
-			return &ExplorerDownload{File: target, path: targetPath, FileName: info.Name(), ContentType: "application/octet-stream"}, nil
+		enableCompress = !info.Mode().IsRegular()
+		if !enableCompress {
+			download.Attach = Attach{FileName: info.Name(), ContentType: "application/octet-stream"}
 		}
 	}
-	temporaryFileSystem, err := tempfs.New()
-	if err != nil {
-		return nil, err
-	}
-	defer temporaryFileSystem.Close()
 
-	transferList := make([]serviceafs.TransferFile, 0, len(fileList))
-	optionList := make([]archiveservice.CreateOption, 0, len(fileList))
-	for index, sourcePath := range fileList {
-		archiveName := path.Base(sourcePath)
-		localPath, err := temporaryFileSystem.LocalPath(path.Join("/", strconv.Itoa(index), archiveName))
+	var optionList []archiveservice.CreateOption
+	if enableCompress {
+		switch option.Format {
+		case "", archiveservice.FormatTar:
+			option.Format = archiveservice.FormatTar
+			download.Attach.ContentType = "application/x-tar"
+		case archiveservice.FormatZip:
+			download.Attach.ContentType = "application/zip"
+		default:
+			return nil, archiveservice.ErrUnsupportedFormat
+		}
+		download.Attach.FileName = "export-" + fileSystem.Name() + "-" + time.Now().Format("20060102-150405") + "." + string(option.Format)
+
+		temporaryFileSystem, err := tempfs.New()
 		if err != nil {
 			return nil, err
 		}
-		transferList = append(transferList, serviceafs.TransferFile{Source: sourcePath, Target: localPath})
-		optionList = append(optionList, archiveservice.WithFile(localPath, archiveName))
-	}
-	if err = fileSystem.Export(transferList); err != nil {
-		return nil, err
+		defer temporaryFileSystem.Close()
+		transferList := make([]serviceafs.TransferFile, 0, len(fileList))
+		for index, sourcePath := range fileList {
+			archiveName := path.Base(sourcePath)
+			localPath, err := temporaryFileSystem.LocalPath(path.Join("/", strconv.Itoa(index), archiveName))
+			if err != nil {
+				return nil, err
+			}
+			localPath, err = filepath.Abs(localPath)
+			if err != nil {
+				return nil, err
+			}
+			transferList = append(transferList, serviceafs.TransferFile{Source: sourcePath, Target: localPath})
+			optionList = append(optionList, archiveservice.WithFile(localPath, archiveName))
+		}
+		if err = fileSystem.Export(transferList); err != nil {
+			return nil, err
+		}
 	}
 
 	var target *os.File
-	if exportToPanelPath {
-		target, err = storage.Local{}.CreateSaveFile("export/file/" + fileSystem.Name() + "-" + time.Now().Format(define.DateYmdHis) + ".zip")
-	} else {
+	var err error
+	if option.Mode == DownloadModeStream {
 		target, err = storage.Local{}.CreateTempFile("")
+	} else {
+		directory := storage.Local{}.GetSaveRealPath("export/file")
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			return nil, err
+		}
+		target, err = os.CreateTemp(directory, "*-"+function.SafeFileName(download.Attach.FileName))
 	}
 	if err != nil {
 		return nil, err
 	}
-	targetPath := target.Name()
-	if err = target.Close(); err != nil {
-		_ = os.Remove(targetPath)
+	download.FilePath, err = filepath.Abs(target.Name())
+	if err = errors.Join(err, target.Close()); err != nil {
+		_ = os.Remove(target.Name())
 		return nil, err
 	}
-	if err = archiveservice.Create(targetPath, archiveservice.FormatZip, optionList...); err != nil {
-		_ = os.Remove(targetPath)
-		return nil, err
+	if enableCompress {
+		err = archiveservice.Create(download.FilePath, option.Format, optionList...)
+	} else {
+		err = fileSystem.Export([]serviceafs.TransferFile{{Source: fileList[0], Target: download.FilePath}})
 	}
-	if exportToPanelPath {
-		_ = notice.Message{}.Info(define.InfoMessageCommonExportInPath, "path", targetPath)
-		return nil, nil
-	}
-	target, err = os.Open(targetPath)
 	if err != nil {
-		_ = os.Remove(targetPath)
+		_ = os.Remove(download.FilePath)
 		return nil, err
 	}
-	return &ExplorerDownload{
-		File: target, path: targetPath,
-		FileName:    "export-" + fileSystem.Name() + "-" + time.Now().Format("20060102-150405") + ".zip",
-		ContentType: "application/zip",
-	}, nil
+	return download, nil
 }
 
 func (self Explorer) ImportFileContent(fileSystem serviceafs.Fs, fileName, content, destination string, fileMode uint32) error {

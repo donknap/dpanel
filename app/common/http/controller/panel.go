@@ -452,7 +452,8 @@ func (self Panel) BackupDelete(http *gin.Context) {
 
 func (self Panel) BackupDownload(http *gin.Context) {
 	type ParamsValidate struct {
-		Name string `json:"name"`
+		Name           string               `json:"name"`
+		DownloadOption logic.DownloadOption `json:"downloadOption"`
 	}
 	params := ParamsValidate{}
 	if !self.Validate(http, &params) {
@@ -463,15 +464,13 @@ func (self Panel) BackupDownload(http *gin.Context) {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	downloadUrl, err := logic.Attach{}.PreDownload(backupFilePath, time.Second*10)
+	params.DownloadOption.ExpireTime = 10 * time.Second
+	result, err := logic.Attach{}.PreDownload(backupFilePath, params.DownloadOption)
 	if err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
 	}
-	self.JsonResponseWithoutError(http, gin.H{
-		"downloadUrl": downloadUrl,
-	})
-	return
+	self.JsonResponseWithoutError(http, result)
 }
 
 func (self Panel) BackupRestore(http *gin.Context) {
