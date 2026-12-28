@@ -1,6 +1,7 @@
 package logic
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
 	"errors"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
+	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
 	"gorm.io/datatypes"
 	"gorm.io/gen"
@@ -17,6 +19,70 @@ import (
 )
 
 type OAuthApp struct{}
+
+type OAuthAppCreateOption struct {
+	UserId           int32
+	RegenerateSecret bool
+}
+
+func (self OAuthApp) createOAuthApp(name string, option *OAuthAppCreateOption) (*accessor.OAuthApp, error) {
+	if option == nil {
+		option = &OAuthAppCreateOption{}
+	}
+	if name == "" || strings.HasPrefix(name, "thirdparty.") || option.UserId < 0 {
+		return nil, errors.New("invalid OAuth client")
+	}
+	var user *entity.Setting
+	var err error
+	if option.UserId == 0 {
+		user, err = (User{}).GetFounderUser()
+	} else {
+		user, err = self.getUser(option.UserId)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	lock := storage.NewMutex("oauth:app:" + name)
+	lock.Lock()
+	defer lock.Unlock()
+
+	app, err := self.GetByName(name)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		app = &accessor.OAuthApp{Name: name, Id: rand.Text(), UserId: user.ID}
+	} else if err != nil {
+		return nil, err
+	} else if app.Name != name || app.Id == "" || app.UserId != user.ID {
+		return nil, errors.New("invalid OAuth client")
+	} else if !option.RegenerateSecret {
+		if !strings.HasPrefix(app.Secret, function.CryptoPrefix) {
+			return nil, errors.New("invalid OAuth client secret")
+		}
+		app.Secret, err = function.RSADecode(app.Secret, nil)
+		if err != nil {
+			return nil, err
+		}
+		if app.Secret == "" {
+			return nil, errors.New("empty OAuth client secret")
+		}
+		return app, nil
+	}
+
+	secret := rand.Text()
+	app.Secret, err = function.RSAEncode(secret)
+	if err != nil {
+		return nil, err
+	}
+	if err = (Setting{}).Save(&entity.Setting{
+		GroupName: SettingGroupOauth,
+		Name:      app.Name,
+		Value:     &accessor.SettingValueOption{OAuthApp: app},
+	}); err != nil {
+		return nil, err
+	}
+	app.Secret = secret
+	return app, nil
+}
 
 func (self OAuthApp) GetByName(name string) (*accessor.OAuthApp, error) {
 	row, err := (Setting{}).GetValue(SettingGroupOauth, name)

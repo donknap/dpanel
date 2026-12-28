@@ -25,12 +25,13 @@ var ComposeFileNameSuffix = []string{
 }
 
 type ComposeStoreOption struct {
-	Type       string `json:"type,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Url        string `json:"url,omitempty"`
-	AppName    string `json:"appName,omitempty"`
-	AppVersion string `json:"appVersion,omitempty"`
-	SyncDone   bool   `json:"syncDone,omitempty"` // 普通商店首次部署成功后才停止同步模板。
+	Type       string        `json:"type,omitempty"`
+	Name       string        `json:"name,omitempty"`
+	Url        string        `json:"url,omitempty"`
+	AppName    string        `json:"appName,omitempty"`
+	AppVersion string        `json:"appVersion,omitempty"`
+	Cap        []StoreAppCap `json:"cap,omitempty"`
+	SyncDone   bool          `json:"syncDone,omitempty"` // 普通商店首次部署成功后才停止同步模板。
 }
 
 type ComposeSettingOption struct {
@@ -49,6 +50,10 @@ type ComposeSettingOption struct {
 	UpdatedAt         string              `json:"updatedAt,omitempty"`
 	Message           string              `json:"message,omitempty"`
 	RunName           string              `json:"-"` // Deprecated: 兼容旧版有前缀的名称
+}
+
+func (self ComposeSettingOption) IsPlugin() bool {
+	return self.Type == ComposeTypeStore && self.Store != nil && self.Store.Name == define.StoreSystemPluginName
 }
 
 func (self ComposeSettingOption) IsDelegate() bool {

@@ -109,7 +109,7 @@ func (self Compose) SyncDir(http *gin.Context) {
 	remoteOption := sourcesync.DirOption{DeleteExtra: params.Force}
 	if store := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && store != nil {
 		var protectEntryList []string
-		if store.Name == define.StoreSystemPluginName || remoteOption.DeleteExtra && dockerSdk.DockerEnv.IsRemote() {
+		if composeRow.Setting.IsPlugin() || remoteOption.DeleteExtra && dockerSdk.DockerEnv.IsRemote() {
 			var tasker *compose.Task
 			tasker, err = (logic.Compose{}).GetTasker(dockerSdk, composeRow)
 			if err != nil {
@@ -126,7 +126,7 @@ func (self Compose) SyncDir(http *gin.Context) {
 				remoteOption.SkipRemoveEntryList = protectEntryList
 			}
 		}
-		if store.Name == define.StoreSystemPluginName || (store.AppVersion != "" && !store.SyncDone) {
+		if composeRow.Setting.IsPlugin() || (store.AppVersion != "" && !store.SyncDone) {
 			// 模板只能同步到任务自己的目录，不能写入上级共享目录。
 			rootDir, _ := composeDir.GetRootPath(composeRow.Setting.DockerEnvName)
 			if storageDir != filepath.Join(rootDir, function.SafeFileName(composeRow.Name)) {
@@ -138,7 +138,7 @@ func (self Compose) SyncDir(http *gin.Context) {
 			for _, uri := range composeRow.Setting.Uri {
 				storeOption.SkipCopyEntryList = append(storeOption.SkipCopyEntryList, path.Base(function.PathSeparatorToSlash(uri)))
 			}
-			if store.Name == define.StoreSystemPluginName {
+			if composeRow.Setting.IsPlugin() {
 				// 插件使用本地源的当前文件，不改写记录的安装版本。
 				template.AppVersion = ""
 				storeOption.DeleteExtra = true
@@ -504,10 +504,7 @@ func (self Compose) GetList(http *gin.Context) {
 		composeList = append(composeList, outPathTask)
 	}
 	composeList = slices.DeleteFunc(composeList, func(item *entity.Compose) bool {
-		if params.Type == "plugin" {
-			return item.Setting.Store == nil || item.Setting.Store.Name != define.StoreSystemPluginName
-		}
-		return item.Setting.Store != nil && item.Setting.Store.Name == define.StoreSystemPluginName
+		return item.Setting.IsPlugin() != (params.Type == "plugin")
 	})
 	// 主 YAML 可能在面板外被删除或补回，不能沿用保存时的 dangling 状态。
 	for _, item := range composeList {

@@ -2,7 +2,6 @@ package logic
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -16,13 +15,12 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
 	dockerclient "github.com/docker/docker/client"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
-	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker"
+	"github.com/donknap/dpanel/common/service/notice"
 	"github.com/donknap/dpanel/common/service/tunnel"
 	"github.com/donknap/dpanel/common/types/define"
 	"gorm.io/datatypes"
@@ -32,31 +30,77 @@ import (
 
 type Plugin struct{}
 
-func (self Plugin) createOAuthApp(name string) (*accessor.OAuthApp, error) {
-	founder, err := (User{}).GetFounderUser()
+func (self Plugin) JoinPluginSocket() error {
+	taskList, err := dao.Compose.Where(gen.Cond(
+		datatypes.JSONQuery("setting").HasKey("store", "cap"),
+	)...).Find()
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("load plugin socket configuration: %w", err)
 	}
-	secret := rand.Text()
-	secretCiphertext, err := function.RSAEncode(secret)
-	if err != nil {
-		return nil, err
+
+	type socketTarget struct {
+		projectName string
+		serviceName string
 	}
-	app := &accessor.OAuthApp{
-		Name:   "plugin." + name,
-		Id:     rand.Text(),
-		Secret: secretCiphertext,
-		UserId: founder.ID,
+	targetMap := make(map[string]map[socketTarget]bool)
+	for _, task := range taskList {
+		if task.Setting == nil || !task.Setting.IsPlugin() {
+			continue
+		}
+		store := task.Setting.Store
+		if store.Type != define.StoreTypeDPanel || store.Url != define.StoreSystemPluginZipURL || store.AppName != task.Name {
+			continue
+		}
+		for _, item := range store.Cap {
+			if item.Name != define.StoreAppCapSocket {
+				continue
+			}
+			composeEnvName := task.Setting.DockerEnvName
+			if targetMap[composeEnvName] == nil {
+				targetMap[composeEnvName] = make(map[socketTarget]bool)
+			}
+			for _, serviceName := range item.Service {
+				targetMap[composeEnvName][socketTarget{projectName: task.Name, serviceName: serviceName}] = true
+			}
+		}
 	}
-	if err = (Setting{}).Save(&entity.Setting{
-		GroupName: SettingGroupOauth,
-		Name:      app.Name,
-		Value:     &accessor.SettingValueOption{OAuthApp: app},
-	}); err != nil {
-		return nil, err
+
+	// 多个 Docker 连接可能共用 Compose 配置，容器 ID 只属于各自的连接。
+	var joinErr error
+	for envName, sdk := range notice.Monitor.Clients() {
+		serviceMap := targetMap[sdk.DockerEnv.GetComposeEnvName()]
+		if len(serviceMap) == 0 {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(sdk.Ctx, define.DockerConnectServerTimeout)
+		containerList, err := sdk.ComposeContainerList(ctx, "")
+		cancel()
+		if err != nil {
+			joinErr = errors.Join(joinErr, fmt.Errorf("list plugin containers in %s: %w", envName, err))
+			continue
+		}
+		containerMap := make(map[socketTarget][]string)
+		for _, item := range containerList {
+			target := socketTarget{
+				projectName: item.Labels[define.ComposeLabelProject],
+				serviceName: item.Labels[define.ComposeLabelService],
+			}
+			if !serviceMap[target] || item.State != container.StateRunning || strings.EqualFold(item.Labels["com.docker.compose.oneoff"], "true") {
+				continue
+			}
+			containerMap[target] = append(containerMap[target], item.ID)
+		}
+		for target, containerIDList := range containerMap {
+			if len(containerIDList) > 1 {
+				joinErr = errors.Join(joinErr, fmt.Errorf("multiple running containers for compose service %s/%s/%s", envName, target.projectName, target.serviceName))
+				continue
+			}
+			if err := notice.Monitor.JoinSocket(envName, containerIDList[0]); err != nil {
+				joinErr = errors.Join(joinErr, fmt.Errorf("join plugin socket %s/%s/%s: %w", envName, target.projectName, target.serviceName, err))
+			}
+		}
 	}
-	app.Secret = secret
-	return app, nil
+	return joinErr
 }
 
 func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, entryName string) (http.Handler, error) {
@@ -70,11 +114,11 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 	if err != nil {
 		return nil, err
 	}
-	if task.Name != pluginName || task.Setting == nil || task.Setting.Type != accessor.ComposeTypeStore || task.Setting.Store == nil {
+	if task.Name != pluginName || task.Setting == nil || !task.Setting.IsPlugin() {
 		return nil, gorm.ErrRecordNotFound
 	}
 	store := task.Setting.Store
-	if store.Name != define.StoreSystemPluginName || store.Type != define.StoreTypeDPanel || store.AppName != pluginName {
+	if store.Type != define.StoreTypeDPanel || store.AppName != pluginName {
 		return nil, gorm.ErrRecordNotFound
 	}
 	shop, err := (Store{}).NewByName(store.Name)
@@ -122,23 +166,17 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 		return nil, gorm.ErrRecordNotFound
 	}
 	serviceName := uri.Hostname()
-	containerList, err := sdk.ContainerList(ctx, container.ListOptions{
-		Filters: filters.NewArgs(
-			filters.Arg(docker.ContainerFilterLabel, define.ComposeLabelProject+"="+task.Name),
-			filters.Arg(docker.ContainerFilterLabel, define.ComposeLabelService+"="+serviceName),
-			filters.Arg(docker.ContainerFilterStatus, container.StateRunning),
-		),
-	})
+	containerList, err := sdk.ComposeContainerList(ctx, task.Name)
 	if err != nil {
 		return nil, err
 	}
 	for _, item := range containerList {
-		if item.Labels[define.ComposeLabelProject] != task.Name || item.Labels[define.ComposeLabelService] != serviceName ||
-			item.State != container.StateRunning || strings.EqualFold(item.Labels["com.docker.compose.oneoff"], "true") {
+		if item.Labels[define.ComposeLabelService] != serviceName || item.State != container.StateRunning ||
+			strings.EqualFold(item.Labels["com.docker.compose.oneoff"], "true") {
 			continue
 		}
 		if target.containerID != "" {
-			return nil, fmt.Errorf("multiple running containers for plugin service %q", serviceName)
+			return nil, fmt.Errorf("multiple running containers for compose service %q", serviceName)
 		}
 		target.containerID = item.ID
 	}

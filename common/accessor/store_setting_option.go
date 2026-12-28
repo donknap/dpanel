@@ -34,12 +34,18 @@ type StoreAppEntryItem struct {
 	Url   string            `json:"url" yaml:"entry"`
 }
 
+type StoreAppCap struct {
+	Name    string   `json:"name" yaml:"name"`
+	Service []string `json:"service,omitempty" yaml:"service"`
+}
+
 type StoreAppVersionItem struct {
 	Prebuild        bool                `json:"prebuild,omitempty"`
 	Name            string              `json:"name"`
 	PanelMinVersion string              `json:"panelMinVersion,omitempty"`
 	ComposeFile     string              `json:"composeFile" yaml:"composeFile"`
 	Entry           []StoreAppEntryItem `json:"entry,omitempty"`
+	Cap             []StoreAppCap       `json:"cap,omitempty"`
 	Environment     []types.EnvItem     `json:"environment,omitempty"`
 	Script          map[string]string   `json:"script,omitempty"`
 	Download        string              `json:"download"`

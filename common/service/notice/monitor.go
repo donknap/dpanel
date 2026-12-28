@@ -1,12 +1,13 @@
 package notice
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"net/url"
 	"path"
 	"strconv"
@@ -123,12 +124,10 @@ func (self *client) checkConnection() (*bool, error) {
 }
 
 type monitor struct {
-	// 由面板初始化时设置，未接入路由时禁止回退到 http.DefaultServeMux。
-	SocketHandler http.Handler
-	mu            sync.Mutex
-	ctx           context.Context
-	ctxCancel     context.CancelFunc
-	clients       sync.Map // 监控的实体对像 *client
+	mu        sync.Mutex
+	ctx       context.Context
+	ctxCancel context.CancelFunc
+	clients   sync.Map // 监控的实体对像 *client
 }
 
 func (self *monitor) Close() {
@@ -151,6 +150,7 @@ func (self *monitor) Join(dockerEnv *types.DockerEnv) {
 
 	c := &client{
 		dockerEnv: dockerEnv,
+		socketMap: make(map[string]*docker.Client),
 		createdAt: time.Now(),
 	}
 	c.ctx, c.ctxCancel = context.WithCancel(self.ctx)
@@ -186,13 +186,13 @@ func (self *monitor) Clients() map[string]*docker.Client {
 	return clients
 }
 
-// Socket 在当前 Docker 连接的生命周期内维护一条单连接通道。
-func (self *monitor) Socket(envName, containerID string) error {
+// JoinSocket 在当前 Docker 连接的生命周期内为每个容器维护一条通道。
+func (self *monitor) JoinSocket(envName, containerID string) error {
 	const apiSocketPath = "/run/dpanel/api.sock"
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	if self.SocketHandler == nil || containerID == "" {
-		return errors.New("socket requires an HTTP handler and container ID")
+	if containerID == "" {
+		return errors.New("socket requires a container ID")
 	}
 	v, ok := self.clients.Load(envName)
 	if !ok || v.(*client).dockerClient == nil {
@@ -202,9 +202,6 @@ func (self *monitor) Socket(envName, containerID string) error {
 	sdk := c.dockerClient
 	if c.socketMap[containerID] == sdk {
 		return nil
-	}
-	if c.socketMap == nil {
-		c.socketMap = make(map[string]*docker.Client)
 	}
 	c.socketMap[containerID] = sdk
 	go func() {
@@ -229,24 +226,8 @@ func (self *monitor) Socket(envName, containerID string) error {
 				cancel()
 				dirReady = err == nil
 			}
-
-			var listener net.Listener
 			if err == nil {
-				var t tunnel.Handler
-				t, err = tunnel.New(tunnel.WithContainer(sdk.Client, containerID))
-				if err == nil {
-					listener, err = t.Listen(sdk.Ctx, "unix", apiSocketPath)
-					_ = t.Close()
-				}
-			}
-			if err == nil {
-				server := &http.Server{
-					Handler:     self.SocketHandler,
-					BaseContext: func(net.Listener) context.Context { return sdk.Ctx },
-				}
-				stop := context.AfterFunc(sdk.Ctx, func() { _ = server.Close() })
-				err = server.Serve(listener)
-				stop()
+				err = self.serveSocket(sdk, containerID, apiSocketPath)
 			}
 			if sdk.Ctx.Err() != nil {
 				return
@@ -255,12 +236,14 @@ func (self *monitor) Socket(envName, containerID string) error {
 				delay = 0
 				continue
 			}
-
-			log.Warn("monitor socket failed", "error", err)
+			if err != nil {
+				log.Warn("monitor socket failed", "error", err)
+			}
+			dirReady = false
 			ctx, cancel := context.WithTimeout(sdk.Ctx, define.DockerConnectServerTimeout)
-			info, err := sdk.Client.ContainerInspect(ctx, containerID)
+			_, err = sdk.Client.ContainerInspect(ctx, containerID)
 			cancel()
-			if errdefs.IsNotFound(err) || (err == nil && info.ContainerJSONBase != nil && info.State != nil && !info.State.Running) {
+			if errdefs.IsNotFound(err) {
 				return
 			}
 			if err != nil && sdk.Ctx.Err() == nil {
@@ -275,6 +258,68 @@ func (self *monitor) Socket(envName, containerID string) error {
 		}
 	}()
 	return nil
+}
+
+func (self *monitor) serveSocket(sdk *docker.Client, containerID, socketPath string) error {
+	t, err := tunnel.New(tunnel.WithContainer(sdk.Client, containerID))
+	if err != nil {
+		return err
+	}
+	listener, err := t.Listen(sdk.Ctx, "unix", socketPath)
+	_ = t.Close()
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	stop := context.AfterFunc(sdk.Ctx, func() { _ = listener.Close() })
+	defer stop()
+
+	host := strings.Trim(facade.GetConfig().GetString("server.http.host"), "[]")
+	switch host {
+	case "", "0.0.0.0":
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
+	}
+	address := net.JoinHostPort(host, facade.GetConfig().GetString("server.http.port"))
+	dialer := net.Dialer{Timeout: define.DockerConnectServerTimeout}
+	for {
+		// 单连接隧道在下一次 Accept 返回 Exec 的实际错误或 net.ErrClosed。
+		pluginConn, err := listener.Accept()
+		if err != nil {
+			return err
+		}
+		// Accept 只表示 Exec 管道就绪，等插件发来数据再占用面板连接。
+		reader := bufio.NewReader(pluginConn)
+		if _, err = reader.Peek(1); err != nil {
+			_ = pluginConn.Close()
+			if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.EOF) {
+				continue
+			}
+			return err
+		}
+		panelConn, err := dialer.DialContext(sdk.Ctx, "tcp", address)
+		if err != nil {
+			_ = pluginConn.Close()
+			return err
+		}
+		stopPanel := context.AfterFunc(sdk.Ctx, func() { _ = panelConn.Close() })
+		done := make(chan error, 2)
+		forward := func(dst io.Writer, src io.Reader) {
+			_, err := io.Copy(dst, src)
+			done <- err
+		}
+		go forward(panelConn, reader)
+		go forward(pluginConn, panelConn)
+		err = <-done
+		stopPanel()
+		_ = panelConn.Close()
+		_ = pluginConn.Close()
+		<-done
+		if err != nil && !errors.Is(err, io.ErrClosedPipe) {
+			return err
+		}
+	}
 }
 
 func (self *monitor) listen(c *client) {

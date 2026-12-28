@@ -10,6 +10,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/donknap/dpanel/app/application/logic"
+	commonLogic "github.com/donknap/dpanel/app/common/logic"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
@@ -248,8 +249,12 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		}
 	}
 
-	if store := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && store != nil &&
-		store.Name != define.StoreSystemPluginName && store.AppVersion != "" && !store.SyncDone {
+	if composeRow.Setting.IsPlugin() {
+		if err := (commonLogic.Plugin{}).JoinPluginSocket(); err != nil {
+			slog.Warn("join plugin socket", "error", err)
+		}
+	} else if store := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && store != nil &&
+		store.AppVersion != "" && !store.SyncDone {
 		store.SyncDone = true
 		err = dao.Compose.Save(composeRow)
 	}

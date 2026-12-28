@@ -38,18 +38,19 @@ type dpanelStoreApp struct {
 
 type PluginManifest struct {
 	Plugin struct {
-		Name            string            `yaml:"name"`
-		Version         string            `yaml:"version"`
-		PanelMinVersion string            `yaml:"panelMinVersion"`
-		Title           map[string]string `yaml:"title"`
-		TagList         []string          `yaml:"tags"`
-		Website         string            `yaml:"website"`
-		GitHub          string            `yaml:"github"`
-		Document        string            `yaml:"document"`
-		DefaultLang     string            `yaml:"defaultLang"`
-		Logo            string            `yaml:"logo"`
-		Description     map[string]string `yaml:"description"`
-		Readme          map[string]string `yaml:"readme"`
+		Name            string                 `yaml:"name"`
+		Version         string                 `yaml:"version"`
+		PanelMinVersion string                 `yaml:"panelMinVersion"`
+		Cap             []accessor.StoreAppCap `yaml:"cap"`
+		Title           map[string]string      `yaml:"title"`
+		TagList         []string               `yaml:"tags"`
+		Website         string                 `yaml:"website"`
+		GitHub          string                 `yaml:"github"`
+		Document        string                 `yaml:"document"`
+		DefaultLang     string                 `yaml:"defaultLang"`
+		Logo            string                 `yaml:"logo"`
+		Description     map[string]string      `yaml:"description"`
+		Readme          map[string]string      `yaml:"readme"`
 	} `yaml:"plugin"`
 	Form []struct {
 		Span        *int      `yaml:"span"`
@@ -74,6 +75,21 @@ func NewPluginManifest(content []byte) (*PluginManifest, error) {
 	}
 	if !LocalPluginNamePattern.MatchString(manifest.Plugin.Name) {
 		return nil, ErrPluginNameInvalid
+	}
+	for index, item := range manifest.Plugin.Cap {
+		if strings.TrimSpace(item.Name) == "" {
+			return nil, fmt.Errorf("plugin.cap[%d]: missing name", index)
+		}
+		if item.Name == define.StoreAppCapSocket {
+			if len(item.Service) == 0 {
+				return nil, fmt.Errorf("plugin.cap[%d]: api.sock requires service", index)
+			}
+			for _, name := range item.Service {
+				if !function.IsSafeString(name, function.StringRuleName) || name != strings.TrimSpace(name) {
+					return nil, fmt.Errorf("plugin.cap[%d]: invalid service name", index)
+				}
+			}
+		}
 	}
 	return &manifest, nil
 }
@@ -295,6 +311,10 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 		return nil, fmt.Errorf("manifest.yaml: %w", err)
 	}
 	plugin := manifest.Plugin
+	// 自定义商店也能使用 DPanel 清单，但只有系统插件源可以声明面板能力。
+	if self.row.Name != define.StoreSystemPluginName || self.row.Setting.Url != define.StoreSystemPluginZipURL {
+		plugin.Cap = nil
+	}
 	if plugin.Name != storeApp.Name || plugin.Version == "" {
 		return nil, errors.New("invalid plugin manifest name or version")
 	}
@@ -395,6 +415,7 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 			plugin.Version: {
 				Name:            plugin.Version,
 				PanelMinVersion: plugin.PanelMinVersion,
+				Cap:             plugin.Cap,
 				Prebuild:        storeApp.Prebuild,
 				Environment:     environment,
 				Entry:           manifest.Entry,
