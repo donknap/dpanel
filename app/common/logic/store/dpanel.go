@@ -38,17 +38,18 @@ type dpanelStoreApp struct {
 
 type PluginManifest struct {
 	Plugin struct {
-		Name        string            `yaml:"name"`
-		Version     string            `yaml:"version"`
-		Title       map[string]string `yaml:"title"`
-		TagList     []string          `yaml:"tags"`
-		Website     string            `yaml:"website"`
-		GitHub      string            `yaml:"github"`
-		Document    string            `yaml:"document"`
-		DefaultLang string            `yaml:"defaultLang"`
-		Logo        string            `yaml:"logo"`
-		Description map[string]string `yaml:"description"`
-		Readme      map[string]string `yaml:"readme"`
+		Name            string            `yaml:"name"`
+		Version         string            `yaml:"version"`
+		PanelMinVersion string            `yaml:"panelMinVersion"`
+		Title           map[string]string `yaml:"title"`
+		TagList         []string          `yaml:"tags"`
+		Website         string            `yaml:"website"`
+		GitHub          string            `yaml:"github"`
+		Document        string            `yaml:"document"`
+		DefaultLang     string            `yaml:"defaultLang"`
+		Logo            string            `yaml:"logo"`
+		Description     map[string]string `yaml:"description"`
+		Readme          map[string]string `yaml:"readme"`
 	} `yaml:"plugin"`
 	Form []struct {
 		Span        *int      `yaml:"span"`
@@ -392,12 +393,13 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 		Logo:         plugin.Logo,
 		Version: map[string]accessor.StoreAppVersionItem{
 			plugin.Version: {
-				Name:        plugin.Version,
-				Prebuild:    storeApp.Prebuild,
-				Environment: environment,
-				Entry:       manifest.Entry,
-				ComposeFile: path.Join(appPath, "docker-compose.yaml"),
-				Default:     true,
+				Name:            plugin.Version,
+				PanelMinVersion: plugin.PanelMinVersion,
+				Prebuild:        storeApp.Prebuild,
+				Environment:     environment,
+				Entry:           manifest.Entry,
+				ComposeFile:     path.Join(appPath, "docker-compose.yaml"),
+				Default:         true,
 			},
 		},
 	}

@@ -35,15 +35,16 @@ type StoreAppEntryItem struct {
 }
 
 type StoreAppVersionItem struct {
-	Prebuild    bool                `json:"prebuild,omitempty"`
-	Name        string              `json:"name"`
-	ComposeFile string              `json:"composeFile" yaml:"composeFile"`
-	Entry       []StoreAppEntryItem `json:"entry,omitempty"`
-	Environment []types.EnvItem     `json:"environment,omitempty"`
-	Script      map[string]string   `json:"script,omitempty"`
-	Download    string              `json:"download"`
-	Ref         string              `json:"ref"` // 引用某个版本的数据
-	Default     bool                `json:"default"`
+	Prebuild        bool                `json:"prebuild,omitempty"`
+	Name            string              `json:"name"`
+	PanelMinVersion string              `json:"panelMinVersion,omitempty"`
+	ComposeFile     string              `json:"composeFile" yaml:"composeFile"`
+	Entry           []StoreAppEntryItem `json:"entry,omitempty"`
+	Environment     []types.EnvItem     `json:"environment,omitempty"`
+	Script          map[string]string   `json:"script,omitempty"`
+	Download        string              `json:"download"`
+	Ref             string              `json:"ref"` // 引用某个版本的数据
+	Default         bool                `json:"default"`
 }
 
 type StoreSettingOption struct {

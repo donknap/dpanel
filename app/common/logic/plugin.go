@@ -2,6 +2,7 @@ package logic
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	dockerclient "github.com/docker/docker/client"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
+	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/exec"
@@ -32,6 +34,33 @@ import (
 )
 
 type Plugin struct{}
+
+func (self Plugin) createOAuthApp(name string) (*accessor.OAuthApp, error) {
+	founder, err := (User{}).GetFounderUser()
+	if err != nil {
+		return nil, err
+	}
+	secret := rand.Text()
+	secretCiphertext, err := function.RSAEncode(secret)
+	if err != nil {
+		return nil, err
+	}
+	app := &accessor.OAuthApp{
+		Name:   "plugin." + name,
+		Id:     rand.Text(),
+		Secret: secretCiphertext,
+		UserId: founder.ID,
+	}
+	if err = (Setting{}).Save(&entity.Setting{
+		GroupName: SettingGroupOauth,
+		Name:      app.Name,
+		Value:     &accessor.SettingValueOption{OAuthApp: app},
+	}); err != nil {
+		return nil, err
+	}
+	app.Secret = secret
+	return app, nil
+}
 
 func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, entryName string) (http.Handler, error) {
 	if !function.IsSafeString(pluginName, function.StringRuleName) || !function.IsSafeString(entryName, function.StringRuleName) ||

@@ -14,6 +14,7 @@ const (
 	ErrorMessageCommonDeployIncorrect                       = ".commonDeployIncorrect"
 	ErrorMessagePanelProxyUnavailable                       = ".panelProxyUnavailable"
 	ErrorMessagePluginNameInvalid                           = ".pluginNameInvalid"
+	ErrorMessagePluginPanelVersionTooLow                    = ".pluginPanelVersionTooLow"
 	ErrorMessageProLicenseParseErr                          = ".proLicenseFileIsCorrect"
 	ErrorMessageXkLicenseParseErr                           = ".xkLicenseFileIsCorrect"
 	ErrorMessageComposeDeleteFileMustDeleteTask             = ".composeDeleteFileMustDeleteTask"

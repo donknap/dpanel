@@ -162,6 +162,15 @@ func (self Setting) GetValueById(id int32) (*entity.Setting, error) {
 	return setting, nil
 }
 
+func (self Setting) getDPanelVersion() (version, legacyRelease string) {
+	version = facade.GetConfig().GetString("app.version")
+	// 旧版 Beta 构建将发布时间写在版本号中。
+	if len(version) == len(define.DateShowVersion) && strings.Count(version, ".") == 1 {
+		return "beta", version
+	}
+	return version, ""
+}
+
 func (self Setting) GetDPanelInfo() types2.DPanelInfo {
 	result := types2.DPanelInfo{}
 	self.GetByKey(SettingGroupSetting, SettingGroupSettingDPanelInfo, &result)
@@ -186,8 +195,12 @@ func (self Setting) GetDPanelInfo() types2.DPanelInfo {
 	if result.Name == "" {
 		result.Name = strings.TrimSpace(facade.GetConfig().GetString("app.name"))
 	}
-	result.Version = facade.GetConfig().GetString("app.version")
+	version, legacyRelease := self.getDPanelVersion()
+	result.Version = version
 	result.Release = facade.GetConfig().GetString("app.release")
+	if result.Release == "" {
+		result.Release = legacyRelease
+	}
 	result.Family = facade.GetConfig().GetString("app.family")
 	result.Env = facade.GetConfig().GetString("app.env")
 	result.BaseURL = facade.GetConfig().GetString("system.baseurl")
@@ -211,12 +224,6 @@ func (self Setting) GetDPanelInfo() types2.DPanelInfo {
 		result.NoProxy = os.Getenv("NO_PROXY")
 	}
 
-	if len(result.Version) == len(define.DateShowVersion) && strings.Count(result.Version, ".") == 1 {
-		if result.Release == "" {
-			result.Release = result.Version
-		}
-		result.Version = "beta"
-	}
 	result.IsDev = result.Version == "beta"
 	result.BaseImage = ""
 	result.PublicPort = 0

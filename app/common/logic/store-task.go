@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/dotenv"
+	"github.com/compose-spec/compose-go/v2/template"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/errdefs"
 	"github.com/donknap/dpanel/app/common/logic/store"
@@ -23,6 +24,7 @@ import (
 	"github.com/donknap/dpanel/common/service/docker/types"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
+	"gopkg.in/yaml.v3"
 )
 
 type StoreTaskOption struct {
@@ -43,6 +45,9 @@ type StoreTask struct {
 func NewStoreTask(version *StoreAppVersion, option StoreTaskOption) (*StoreTask, error) {
 	if version == nil || version.App == nil || version.App.Name == "" {
 		return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+	}
+	if err := version.checkPanelVersion(); err != nil {
+		return nil, err
 	}
 	app := version.App
 	name := app.Name
@@ -239,10 +244,39 @@ func (task *StoreTask) Install(dockerSdk *docker.Client, targetPath string) erro
 		if dataMount.Type == "bind" && dataMount.Host != "" {
 			hostDir = path.Join(function.PathSeparatorToSlash(dataMount.Host), strings.TrimPrefix(dataDir, dataMount.Dest))
 		}
-		envList = append(slices.Clip(envList),
+		pluginEnvList := []types.EnvItem{
 			types.NewEnvItemFromKV("DP_PLUGIN_DATA_HOST", hostDir),
 			types.NewEnvItemFromKV("DP_PLUGIN_DATA_VOLUME", "dpanel-plugin-"+source.AppName),
-		)
+		}
+		const appIdKey = "DP_PLUGIN_APP_ID"
+		const appSecretKey = "DP_PLUGIN_APP_SECRET"
+		for _, content := range task.Yaml {
+			if source.Type != define.StoreTypeDPanel || !strings.Contains(content, appIdKey) {
+				continue
+			}
+			var config map[string]any
+			if err := yaml.Unmarshal([]byte(content), &config); err != nil {
+				return fmt.Errorf("parse plugin compose yaml: %w", err)
+			}
+			if _, ok := template.ExtractVariables(config, nil)[appIdKey]; !ok {
+				continue
+			}
+			app, err := (Plugin{}).createOAuthApp(dockerSdk.DockerEnv.GetComposeEnvName() + "." + source.AppName)
+			if err != nil {
+				return err
+			}
+			// 详情会合并 .env，重新安装时不能让表单回传的旧凭证覆盖新值。
+			envList = slices.DeleteFunc(envList, func(item types.EnvItem) bool {
+				return item.Name == appIdKey || item.Name == appSecretKey
+			})
+			task.ComposeDetail.Setting.Environment = envList
+			pluginEnvList = append(pluginEnvList,
+				types.NewEnvItemFromKV(appIdKey, app.Id),
+				types.NewEnvItemFromKV(appSecretKey, app.Secret),
+			)
+			break
+		}
+		envList = append(slices.Clip(envList), pluginEnvList...)
 	}
 	envLineList := make([]string, 0, len(envList))
 	for _, item := range envList {
