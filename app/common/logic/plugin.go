@@ -6,12 +6,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -25,8 +23,7 @@ import (
 	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker"
-	"github.com/donknap/dpanel/common/service/exec"
-	containerexec "github.com/donknap/dpanel/common/service/exec/container"
+	"github.com/donknap/dpanel/common/service/tunnel"
 	"github.com/donknap/dpanel/common/types/define"
 	"gorm.io/datatypes"
 	"gorm.io/gen"
@@ -105,7 +102,7 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 	if err != nil || uri.Hostname() == "" {
 		return nil, gorm.ErrRecordNotFound
 	}
-	target := pluginTarget{client: sdk.Client}
+	target := pluginTarget{client: sdk.Client, network: uri.Scheme}
 	switch uri.Scheme {
 	case "tcp":
 		port, err := strconv.ParseUint(uri.Port(), 10, 16)
@@ -113,14 +110,14 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 			return nil, gorm.ErrRecordNotFound
 		}
 		target.host = fmt.Sprintf("127.0.0.1:%d", port)
-		target.address = "TCP:" + target.host
+		target.address = target.host
 	case "unix":
 		// socat 会在同一个参数内解析地址分隔符和选项。
 		if !path.IsAbs(uri.Path) || path.Clean(uri.Path) != uri.Path || strings.ContainsAny(uri.Path, ",:!\\\x00") {
 			return nil, gorm.ErrRecordNotFound
 		}
 		target.host = "localhost"
-		target.address = "UNIX-CONNECT:" + uri.Path
+		target.address = uri.Path
 	default:
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -166,6 +163,7 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 type pluginTarget struct {
 	client      *dockerclient.Client
 	containerID string
+	network     string
 	address     string
 	host        string
 }
@@ -178,7 +176,7 @@ func (self pluginTarget) rewrite(request *httputil.ProxyRequest) {
 	// Transport 按 URL.Host 复用 Exec 连接；插件收到的 Host 仍是实际的容器内地址。
 	out.URL.Scheme = "http"
 	out.URL.User = nil
-	out.URL.Host = fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%p/%s/%s", self.client, self.containerID, self.address)))
+	out.URL.Host = fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%p/%s/%s/%s", self.client, self.containerID, self.network, self.address)))
 	out.Host = self.host
 	out.Header.Del("Authorization")
 	out.Header.Del("X-DPanel-Authorization")
@@ -199,47 +197,11 @@ var pluginTransport = &http.Transport{
 		if !ok {
 			return nil, errors.New("missing plugin proxy target")
 		}
-		cmd, err := containerexec.New(
-			containerexec.WithDockerClient(target.client),
-			containerexec.WithContainerName(target.containerID),
-			containerexec.WithCommandName("socat"),
-			containerexec.WithArgs("STDIO", target.address),
-			containerexec.WithPipeStderr(io.Discard),
-			containerexec.WithCtx(context.WithoutCancel(ctx)),
-		)
+		t, err := tunnel.New(tunnel.WithContainer(target.client, target.containerID))
 		if err != nil {
 			return nil, err
 		}
-		// 仅在拨号期间联动取消。连接交给 Transport 后由管道的 Close 释放执行器。
-		ctx, cancel := context.WithTimeout(ctx, define.DockerConnectServerTimeout)
-		defer cancel()
-		stop := context.AfterFunc(ctx, func() { _ = cmd.Close() })
-		pipe, err := cmd.RunInPip()
-		stop()
-		if err != nil {
-			_ = cmd.Close()
-			return nil, err
-		}
-		if err = ctx.Err(); err != nil {
-			_ = pipe.Close()
-			return nil, err
-		}
-		return &pluginConn{Pipe: pipe, remote: pluginAddr(target.address)}, nil
+		defer t.Close()
+		return t.DialContext(ctx, target.network, target.address)
 	},
 }
-
-type pluginConn struct {
-	exec.Pipe
-	remote pluginAddr
-}
-
-func (self *pluginConn) LocalAddr() net.Addr              { return pluginAddr("dpanel") }
-func (self *pluginConn) RemoteAddr() net.Addr             { return self.remote }
-func (self *pluginConn) SetDeadline(time.Time) error      { return os.ErrNoDeadline }
-func (self *pluginConn) SetReadDeadline(time.Time) error  { return os.ErrNoDeadline }
-func (self *pluginConn) SetWriteDeadline(time.Time) error { return os.ErrNoDeadline }
-
-type pluginAddr string
-
-func (pluginAddr) Network() string     { return "docker-exec" }
-func (self pluginAddr) String() string { return string(self) }

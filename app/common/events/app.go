@@ -10,6 +10,7 @@ import (
 	"github.com/donknap/dpanel/common/service/agent/factor"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/docker/types"
+	"github.com/donknap/dpanel/common/service/notice"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/donknap/dpanel/common/types/event"
 )
@@ -33,6 +34,7 @@ func (self App) Bootstrap(e event.AppBootstrapPayload) {
 
 func (self App) Shutdown() {
 	slog.Debug("event trigger", "name", "app shutdown")
+	notice.Monitor.Close()
 	dockerEnvList := make(map[string]*types.DockerEnv)
 	logic.Setting{}.GetByKey(logic.SettingGroupSetting, logic.SettingGroupSettingDocker, &dockerEnvList)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

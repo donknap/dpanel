@@ -51,6 +51,10 @@ func (self *sshTunnel) DialContext(ctx context.Context, network, address string)
 	return &sshConn{Conn: conn, client: client}, nil
 }
 
+func (self *sshTunnel) Listen(ctx context.Context, network, address string) (net.Listener, error) {
+	return nil, errors.ErrUnsupported
+}
+
 func (self *sshTunnel) Close() error {
 	self.mu.Lock()
 	client := self.client

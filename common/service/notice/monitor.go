@@ -6,16 +6,20 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/events"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/docker/types"
+	containerexec "github.com/donknap/dpanel/common/service/exec/container"
 	"github.com/donknap/dpanel/common/service/ssh"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
@@ -49,6 +53,7 @@ func NewMonitor() *monitor {
 type client struct {
 	dockerEnv    *types.DockerEnv
 	dockerClient *docker.Client
+	socketMap    map[string]*docker.Client
 	ctx          context.Context
 	ctxCancel    context.CancelFunc
 	createdAt    time.Time // 创建时间，用于同名环境更新后，把旧的踢掉
@@ -64,6 +69,7 @@ func (self *client) Close() {
 func (self *client) Clear() {
 	if self.dockerClient != nil {
 		self.dockerClient.Close()
+		self.dockerClient = nil
 	}
 }
 
@@ -117,10 +123,12 @@ func (self *client) checkConnection() (*bool, error) {
 }
 
 type monitor struct {
-	mu        sync.Mutex
-	ctx       context.Context
-	ctxCancel context.CancelFunc
-	clients   sync.Map // 监控的实体对像 *client
+	// 由面板初始化时设置，未接入路由时禁止回退到 http.DefaultServeMux。
+	SocketHandler http.Handler
+	mu            sync.Mutex
+	ctx           context.Context
+	ctxCancel     context.CancelFunc
+	clients       sync.Map // 监控的实体对像 *client
 }
 
 func (self *monitor) Close() {
@@ -137,7 +145,6 @@ func (self *monitor) Close() {
 }
 
 // Join 在加入时，首先检查之前是否存在，如果存在也强制退出，适用于编辑更新配置时
-// TODO: dockerClient 在 listen、Close 和 Clients 之间的读写尚未同步。
 func (self *monitor) Join(dockerEnv *types.DockerEnv) {
 	self.mu.Lock()
 	defer self.mu.Unlock()
@@ -167,6 +174,8 @@ func (self *monitor) Leave(name string) {
 }
 
 func (self *monitor) Clients() map[string]*docker.Client {
+	self.mu.Lock()
+	defer self.mu.Unlock()
 	clients := make(map[string]*docker.Client)
 	self.clients.Range(func(key, value interface{}) bool {
 		if c, ok := value.(*client); ok && c.dockerClient != nil {
@@ -175,6 +184,97 @@ func (self *monitor) Clients() map[string]*docker.Client {
 		return true
 	})
 	return clients
+}
+
+// Socket 在当前 Docker 连接的生命周期内维护一条单连接通道。
+func (self *monitor) Socket(envName, containerID string) error {
+	const apiSocketPath = "/run/dpanel/api.sock"
+	self.mu.Lock()
+	defer self.mu.Unlock()
+	if self.SocketHandler == nil || containerID == "" {
+		return errors.New("socket requires an HTTP handler and container ID")
+	}
+	v, ok := self.clients.Load(envName)
+	if !ok || v.(*client).dockerClient == nil {
+		return errors.New("Docker monitor is not connected")
+	}
+	c := v.(*client)
+	sdk := c.dockerClient
+	if c.socketMap[containerID] == sdk {
+		return nil
+	}
+	if c.socketMap == nil {
+		c.socketMap = make(map[string]*docker.Client)
+	}
+	c.socketMap[containerID] = sdk
+	go func() {
+		defer func() {
+			self.mu.Lock()
+			defer self.mu.Unlock()
+			// Docker 重连后，同一容器可能已经由新连接接管。
+			if c.socketMap[containerID] == sdk {
+				delete(c.socketMap, containerID)
+			}
+		}()
+
+		log := slog.With("name", sdk.Name, "container", containerID)
+		log.Debug("monitor socket start")
+		var delay time.Duration
+		var dirReady bool
+		for sdk.Ctx.Err() == nil {
+			var err error
+			if !dirReady {
+				ctx, cancel := context.WithTimeout(sdk.Ctx, define.DockerConnectServerTimeout)
+				_, err = containerexec.QuickRun(ctx, sdk.Client, containerID, "mkdir", "-p", path.Dir(apiSocketPath))
+				cancel()
+				dirReady = err == nil
+			}
+
+			var listener net.Listener
+			if err == nil {
+				var t tunnel.Handler
+				t, err = tunnel.New(tunnel.WithContainer(sdk.Client, containerID))
+				if err == nil {
+					listener, err = t.Listen(sdk.Ctx, "unix", apiSocketPath)
+					_ = t.Close()
+				}
+			}
+			if err == nil {
+				server := &http.Server{
+					Handler:     self.SocketHandler,
+					BaseContext: func(net.Listener) context.Context { return sdk.Ctx },
+				}
+				stop := context.AfterFunc(sdk.Ctx, func() { _ = server.Close() })
+				err = server.Serve(listener)
+				stop()
+			}
+			if sdk.Ctx.Err() != nil {
+				return
+			}
+			if err == net.ErrClosed {
+				delay = 0
+				continue
+			}
+
+			log.Warn("monitor socket failed", "error", err)
+			ctx, cancel := context.WithTimeout(sdk.Ctx, define.DockerConnectServerTimeout)
+			info, err := sdk.Client.ContainerInspect(ctx, containerID)
+			cancel()
+			if errdefs.IsNotFound(err) || (err == nil && info.ContainerJSONBase != nil && info.State != nil && !info.State.Running) {
+				return
+			}
+			if err != nil && sdk.Ctx.Err() == nil {
+				log.Warn("monitor socket inspect failed", "error", err)
+			}
+			delay = min(max(time.Second, 2*delay), 30*time.Second)
+			select {
+			case <-sdk.Ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+	}()
+	return nil
 }
 
 func (self *monitor) listen(c *client) {
@@ -189,8 +289,8 @@ func (self *monitor) listen(c *client) {
 		// 同名环境更新后，旧监控不能覆盖新连接的状态。
 		self.mu.Lock()
 		if v, ok := self.clients.Load(c.dockerEnv.Name); !ok || v.(*client).createdAt.After(c.createdAt) {
-			self.mu.Unlock()
 			c.Close()
+			self.mu.Unlock()
 			return
 		}
 		if c.ctx.Err() != nil {
@@ -237,16 +337,16 @@ func (self *monitor) listen(c *client) {
 
 		slog.Debug("monitor start", "name", c.dockerEnv.Name, "remoteType", c.dockerEnv.RemoteType, "tlsEnabled", c.dockerEnv.EnableTLS, "previousAttemptFailed", initErr != nil)
 
-		if c.dockerClient, initErr = docker.NewClientWithDockerEnv(c.dockerEnv); initErr != nil {
-			c.Clear()
+		var sdk *docker.Client
+		if sdk, initErr = docker.NewClientWithDockerEnv(c.dockerEnv); initErr != nil {
 			continue
 		}
 
 		pingCtx, pingCancel := context.WithTimeout(c.ctx, define.DockerConnectServerTimeout)
-		_, initErr = c.dockerClient.Client.Ping(pingCtx)
+		_, initErr = sdk.Client.Ping(pingCtx)
 		pingCancel()
 		if initErr != nil {
-			c.Clear()
+			sdk.Close()
 			if c.ctx.Err() != nil {
 				return
 			}
@@ -255,9 +355,10 @@ func (self *monitor) listen(c *client) {
 		self.mu.Lock()
 		if v, ok := self.clients.Load(c.dockerEnv.Name); !ok || v != c || c.ctx.Err() != nil {
 			self.mu.Unlock()
-			c.Clear()
+			sdk.Close()
 			return
 		}
+		c.dockerClient = sdk
 		status.Available = true
 		status.Message = ""
 		storage.Cache.Set(cacheKey, status, cache.NoExpiration)
@@ -270,7 +371,7 @@ func (self *monitor) listen(c *client) {
 		})
 
 		eventCtx, eventCancel := context.WithCancel(c.ctx)
-		eventChan, errChan := c.dockerClient.Client.Events(eventCtx, events.ListOptions{})
+		eventChan, errChan := sdk.Client.Events(eventCtx, events.ListOptions{})
 		checkTicker := time.NewTicker(10 * time.Second)
 
 	eventLoop:
@@ -285,7 +386,7 @@ func (self *monitor) listen(c *client) {
 			case <-checkTicker.C:
 				// 跳板仍在线时，事件流可能迟迟不报错，必须检查目标 Docker 的响应。
 				pingCtx, pingCancel := context.WithTimeout(c.ctx, define.DockerConnectServerTimeout)
-				_, initErr = c.dockerClient.Client.Ping(pingCtx)
+				_, initErr = sdk.Client.Ping(pingCtx)
 				pingCancel()
 				if initErr != nil {
 					break eventLoop
@@ -321,8 +422,9 @@ func (self *monitor) listen(c *client) {
 
 		checkTicker.Stop()
 		eventCancel()
+		self.mu.Lock()
 		c.Clear()
-		c.dockerClient = nil
+		self.mu.Unlock()
 	}
 }
 

@@ -6,10 +6,11 @@ import (
 	"net"
 )
 
-// Handler 接管专用客户端，仅供一次拨号；成功后资源交给返回的连接。
-// Close 释放尚未交出的客户端，可在调用 DialContext 的作用域中 defer。
+// Handler 供一次拨号或监听，成功后专用资源交给返回的连接或监听器。
+// Close 只释放尚未交出的专用资源。
 type Handler interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
+	Listen(ctx context.Context, network, address string) (net.Listener, error)
 	Close() error
 }
 
