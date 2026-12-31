@@ -30,6 +30,10 @@ func RouterRootPlugin() string {
 	return path.Join(RouterBaseurl(), "/dpanel/plugin/proxy")
 }
 
+func RouterPluginProxy() string {
+	return RouterRootPlugin() + "/:pluginName/:entryName/*path"
+}
+
 func RouterApiUri(url string) string {
 	return path.Join(RouterRootApi(), url)
 }

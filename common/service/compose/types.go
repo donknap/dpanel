@@ -14,6 +14,7 @@ type Service struct {
 
 type ContainerResult struct {
 	Name       string                      `json:"name"`
+	DPanelSelf bool                        `json:"dpanelSelf,omitempty"`
 	Project    string                      `json:"project"`
 	Service    string                      `json:"service"`
 	Publishers []ContainerPublishersResult `json:"publishers"`

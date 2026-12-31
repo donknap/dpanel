@@ -146,7 +146,7 @@ func (self Github) Exchange(option oauth.ExchangeOption) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return (logic.User{}).GetUserOauthToken(founder, false)
+	return (logic.User{}).GetUserOauthToken(founder, logic.UserTokenOption{})
 }
 
 func (self Github) getIdentity(app *accessor.OAuthApp, code, verifier string) (string, error) {

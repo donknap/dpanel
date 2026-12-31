@@ -17,6 +17,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/dotenv"
 	"github.com/docker/docker/api/types/container"
+	commonLogic "github.com/donknap/dpanel/app/common/logic"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
@@ -82,7 +83,7 @@ func (self Compose) Get(key string) (*entity.Compose, error) {
 }
 
 // Ps 获取所有 compose 下的容器
-func (self Compose) Ps(projectNameList ...string) []*compose.ContainerResult {
+func (self Compose) Ps(sdk *docker.Client, projectNameList ...string) []*compose.ContainerResult {
 	result := make([]*compose.ContainerResult, 0)
 
 	runComposeList := self.Ls()
@@ -92,6 +93,7 @@ func (self Compose) Ps(projectNameList ...string) []*compose.ContainerResult {
 			return item.Name, true
 		})
 	}
+	dpanelInfo := commonLogic.Setting{}.GetDPanelInfo()
 	for _, name := range projectNameList {
 		project, _, ok := function.PluckArrayItemWalk(runComposeList, func(project *compose.ProjectResult) bool {
 			return project.Name == name
@@ -100,15 +102,16 @@ func (self Compose) Ps(projectNameList ...string) []*compose.ContainerResult {
 			return result
 		}
 		for _, summary := range project.ContainerList {
-			if containerInfo, err := docker.Sdk.Client.ContainerInspect(docker.Sdk.Ctx, summary.Container.ID); err == nil {
+			if containerInfo, err := sdk.Client.ContainerInspect(sdk.Ctx, summary.Container.ID); err == nil && containerInfo.ContainerJSONBase != nil {
 				health := ""
-				if containerInfo.State.Health != nil {
+				if containerInfo.State != nil && containerInfo.State.Health != nil {
 					health = containerInfo.State.Health.Status
 				}
 				result = append(result, &compose.ContainerResult{
-					Project: project.Name,
-					Name:    containerInfo.Name,
-					Service: summary.Service,
+					Project:    project.Name,
+					Name:       containerInfo.Name,
+					DPanelSelf: sdk.DockerEnv.Default && dpanelInfo.ContainerInfo.ContainerJSONBase != nil && dpanelInfo.ContainerInfo.Name == containerInfo.Name,
+					Service:    summary.Service,
 					Publishers: function.PluckArrayWalk(summary.Container.Ports, func(i container.Port) (compose.ContainerPublishersResult, bool) {
 						publicPort := i.PublicPort
 						if publicPort == 0 {

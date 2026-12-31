@@ -55,5 +55,5 @@ func (self Passkey) Exchange(option oauth.ExchangeOption) (string, error) {
 	if user.Name != commonLogic.SettingGroupUserFounder {
 		return "", errors.New("passkey user is not founder")
 	}
-	return (commonLogic.User{}).GetUserOauthToken(user, option.AutoLogin)
+	return (commonLogic.User{}).GetUserOauthToken(user, commonLogic.UserTokenOption{AutoLogin: option.AutoLogin})
 }

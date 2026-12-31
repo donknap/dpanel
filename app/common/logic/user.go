@@ -34,6 +34,7 @@ var (
 type UserInfo struct {
 	Fd               string                          `json:"fd"`
 	UserId           int32                           `json:"userId"`
+	AppId            string                          `json:"appId,omitempty"`
 	Username         string                          `json:"username"`
 	SecurityPassword bool                            `json:"securityPassword"`
 	Email            string                          `json:"email"`
@@ -54,8 +55,12 @@ func (self User) GetMd5Password(password, username, salt string) string {
 	return function.Md5(password + username + salt)
 }
 
-func (self User) GetTokenId(user *entity.Setting) string {
-	return function.Sha256([]byte(fmt.Sprintf("%d:%s", user.ID, user.Value.Salt)))
+func (self User) GetTokenId(user *entity.Setting, option UserTokenOption) string {
+	binding := fmt.Sprintf("%d:%s", user.ID, user.Value.Salt)
+	if option.App != nil {
+		binding += ":" + option.App.Id + ":" + option.App.Secret
+	}
+	return function.Sha256([]byte(binding))
 }
 
 func (self User) CheckLock(username string) error {
@@ -149,23 +154,24 @@ func (self User) CreateFounderUser(username string, password string) (*entity.Se
 }
 
 type UserTokenOption struct {
-	AppId string
+	AutoLogin bool
+	App       *OAuthApp
 }
 
-func (self User) GetUserOauthToken(user *entity.Setting, autoLogin bool, optionList ...UserTokenOption) (string, error) {
+func (self User) GetUserOauthToken(user *entity.Setting, option UserTokenOption) (string, error) {
 	now := time.Now()
 	userInfo := UserInfo{
 		UserId:       user.ID,
 		Username:     user.Value.Username,
 		RoleIdentity: user.Name,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ID:       self.GetTokenId(user),
+			ID:       self.GetTokenId(user, option),
 			IssuedAt: jwt.NewNumericDate(now),
 		},
-		AutoLogin: autoLogin,
+		AutoLogin: option.AutoLogin,
 	}
-	for _, option := range optionList {
-		userInfo.Subject = option.AppId
+	if option.App != nil {
+		userInfo.AppId = option.App.Id
 	}
 	var rsaKeyContent []byte
 	if v, ok := storage.Cache.Get(storage.CacheKeyRsaKey); ok {
@@ -180,7 +186,9 @@ func (self User) GetUserOauthToken(user *entity.Setting, autoLogin bool, optionL
 	if err != nil {
 		return "", err
 	}
-	// 登录成功后在缓存中写入用户数据，用于后端主动退出用户时使用
-	storage.Cache.Set(fmt.Sprintf(storage.CacheKeyCommonUserInfo, userInfo.UserId), userInfo, cache.DefaultExpiration)
+	// 客户端凭据独立撤销，不建立或刷新面板登录会话。
+	if option.App == nil {
+		storage.Cache.Set(fmt.Sprintf(storage.CacheKeyCommonUserInfo, userInfo.UserId), userInfo, cache.DefaultExpiration)
+	}
 	return token, nil
 }

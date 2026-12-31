@@ -37,15 +37,37 @@ type OAuthAppPermission struct {
 	Api []string `json:"api,omitempty"`
 }
 
+func (self *OAuthAppPermission) AllowApi(apiPath string) bool {
+	if self == nil || !strings.HasPrefix(apiPath, "/") {
+		return false
+	}
+	for _, rule := range self.Api {
+		if rule == apiPath {
+			return true
+		}
+		if prefix, ok := strings.CutSuffix(rule, "/*"); ok && prefix != "" && strings.HasPrefix(apiPath, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 type OAuthApp struct {
 	Name             string                         `json:"name"`
+	Description      string                         `json:"description,omitempty"`
 	Id               string                         `json:"id"`
 	Secret           string                         `json:"secret"`
+	Enable           bool                           `json:"enable"`
+	ExpireAt         int64                          `json:"expireAt,omitempty"`
 	UserId           int32                          `json:"userId"`
 	Permission       map[string]*OAuthAppPermission `json:"permission,omitempty"`
 	ExternalUserID   string                         `json:"externalUserId"`
 	ExternalUsername string                         `json:"externalUsername"`
 	RedirectURI      string                         `json:"redirectUri"`
+}
+
+func (self OAuthApp) IsExpire() bool {
+	return self.ExpireAt != 0 && self.ExpireAt <= time.Now().Unix()
 }
 
 func (self OAuthApp) Validate() error {

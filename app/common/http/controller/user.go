@@ -85,7 +85,7 @@ func (self User) Login(http *gin.Context) {
 				}
 			}
 		}
-		code, err = logic.User{}.GetUserOauthToken(currentUser, params.AutoLogin)
+		code, err = logic.User{}.GetUserOauthToken(currentUser, logic.UserTokenOption{AutoLogin: params.AutoLogin})
 		if err != nil {
 			self.JsonResponseWithError(http, err, 500)
 			return

@@ -30,6 +30,11 @@ type EntranceMiddleware struct {
 }
 
 func (self EntranceMiddleware) Process(httpContext *gin.Context) {
+	// 插件入口在 Prepare 时已通过面板鉴权，代理请求只接受对应入口的授权 Cookie。
+	if httpContext.FullPath() == function.RouterPluginProxy() {
+		httpContext.Next()
+		return
+	}
 	userInfo, loggedIn := httpContext.Get("userInfo")
 	renewKey := ""
 	if loggedIn {

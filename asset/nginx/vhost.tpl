@@ -71,8 +71,13 @@ server {
 
         add_header X-Served-By $host;
 
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Host   $host;
+        set $original_host $http_host;
+        if ($original_host = "") {
+            set $original_host $host;
+        }
+
+        proxy_set_header Host               $original_host;
+        proxy_set_header X-Forwarded-Host   $original_host;
         proxy_set_header X-Forwarded-Scheme $scheme;
         proxy_set_header X-Forwarded-Proto  $scheme;
         proxy_set_header X-Forwarded-For    $proxy_add_x_forwarded_for;

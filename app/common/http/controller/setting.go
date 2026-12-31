@@ -66,6 +66,7 @@ func (self Setting) Founder(http *gin.Context) {
 		return
 	}
 	if params.NewPassword != "" || params.Username != "" {
+		logic.Plugin{}.RevokeUserProxy(oldUser.ID)
 		ws.GetCollect().LeaveByUserId(oldUser.ID)
 	}
 	self.JsonSuccessResponse(http)

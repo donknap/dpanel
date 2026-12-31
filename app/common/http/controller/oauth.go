@@ -81,7 +81,7 @@ func (self Oauth) Token(http *gin.Context) {
 		return
 	}
 	var user *entity.Setting
-	var tokenOption logic.UserTokenOption
+	var app *logic.OAuthApp
 	var err error
 	grantType := form.Get("grant_type")
 	switch grantType {
@@ -90,8 +90,7 @@ func (self Oauth) Token(http *gin.Context) {
 		if !ok {
 			err = function.ErrorMessage(define.ErrorMessageUserLogin)
 		} else {
-			user, err = (logic.OAuthApp{}).Verify(clientID, clientSecret)
-			tokenOption.AppId = clientID
+			user, app, err = (logic.OAuthApp{}).Verify(clientID, clientSecret)
 		}
 	case oauth.GrantAuthorizationCode:
 		code, state, redirectURI := form.Get("code"), form.Get("state"), form.Get("redirect_uri")
@@ -123,7 +122,7 @@ func (self Oauth) Token(http *gin.Context) {
 		}
 		return
 	}
-	accessToken, err := (logic.User{}).GetUserOauthToken(user, false, tokenOption)
+	accessToken, err := (logic.User{}).GetUserOauthToken(user, logic.UserTokenOption{App: app})
 	if err != nil {
 		slog.Error("sign oauth token", "error", err)
 		http.AbortWithStatusJSON(500, gin.H{"error": "server_error"})

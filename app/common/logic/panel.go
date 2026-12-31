@@ -240,7 +240,7 @@ func (self Panel) ClearInstallerImage(sdk *docker.Client) {
 				slog.Warn("panel upgrade remove installer image", "env", sdk.Name, "image", imageID, "error", err)
 			}
 			return true
-		})
+		}, nil)
 	}
 	if ctx.Err() != nil {
 		slog.Warn("panel upgrade wait installer cleanup", "env", sdk.Name, "error", ctx.Err())

@@ -447,6 +447,7 @@ func (self Store) Deploy(http *gin.Context) {
 		script.Upgrade = template.Upgrade
 		script.Uninstall = template.Uninstall
 	}
+	oldStore := composeRow.Setting.Store
 	composeRow.Setting.Store = task.ComposeDetail.Setting.Store
 	_, err = os.Stat(filepath.Join(storageDir, path.Base(composeUri)))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -458,6 +459,9 @@ func (self Store) Deploy(http *gin.Context) {
 	if err = dao.Compose.Save(composeRow); err != nil {
 		self.JsonResponseWithError(http, err, 500)
 		return
+	}
+	if oldStore != nil && len(oldStore.Runtime.Entry) > 0 {
+		logic.Plugin{}.RevokeTaskProxy(composeRow.ID)
 	}
 	self.JsonSuccessResponse(http)
 }

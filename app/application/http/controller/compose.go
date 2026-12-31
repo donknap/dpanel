@@ -23,6 +23,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/donknap/dpanel/app/application/logic"
+	commonLogic "github.com/donknap/dpanel/app/common/logic"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
@@ -108,8 +109,21 @@ func (self Compose) SyncDir(http *gin.Context) {
 	}
 	remoteOption := sourcesync.DirOption{DeleteExtra: params.Force}
 	if store := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && store != nil {
+		var template *accessor.ComposeStoreOption
+		storeOption := sourcesync.DirOption{}
+		if composeRow.Setting.IsPlugin() {
+			// 插件使用本地源的当前文件，不改写记录的安装版本。
+			current := *store
+			current.AppVersion = ""
+			template = &current
+			storeOption.DeleteExtra = true
+		} else if store.AppVersion != "" && !store.SyncDone {
+			template = store
+			storeOption.SkipExistingFile = true
+		}
+
 		var protectEntryList []string
-		if composeRow.Setting.IsPlugin() || remoteOption.DeleteExtra && dockerSdk.DockerEnv.IsRemote() {
+		if storeOption.DeleteExtra || remoteOption.DeleteExtra && dockerSdk.DockerEnv.IsRemote() {
 			var tasker *compose.Task
 			tasker, err = (logic.Compose{}).GetTasker(dockerSdk, composeRow)
 			if err != nil {
@@ -126,27 +140,20 @@ func (self Compose) SyncDir(http *gin.Context) {
 				remoteOption.SkipRemoveEntryList = protectEntryList
 			}
 		}
-		if composeRow.Setting.IsPlugin() || (store.AppVersion != "" && !store.SyncDone) {
+		if template != nil {
 			// 模板只能同步到任务自己的目录，不能写入上级共享目录。
 			rootDir, _ := composeDir.GetRootPath(composeRow.Setting.DockerEnvName)
 			if storageDir != filepath.Join(rootDir, function.SafeFileName(composeRow.Name)) {
 				err = os.ErrPermission
 				return
 			}
-			template := *store
-			storeOption := sourcesync.DirOption{}
 			for _, uri := range composeRow.Setting.Uri {
 				storeOption.SkipCopyEntryList = append(storeOption.SkipCopyEntryList, path.Base(function.PathSeparatorToSlash(uri)))
 			}
-			if composeRow.Setting.IsPlugin() {
-				// 插件使用本地源的当前文件，不改写记录的安装版本。
-				template.AppVersion = ""
-				storeOption.DeleteExtra = true
+			if storeOption.DeleteExtra {
 				storeOption.SkipRemoveEntryList = slices.Concat(protectEntryList, storeOption.SkipCopyEntryList)
-			} else {
-				storeOption.SkipExistingFile = true
 			}
-			if err = composeDir.SyncStoreDir(template, storageDir, storeOption); err != nil {
+			if err = composeDir.SyncStoreDir(*template, storageDir, storeOption); err != nil {
 				return
 			}
 		}
@@ -479,11 +486,15 @@ func (self Compose) GetList(http *gin.Context) {
 
 	runComposeList := logic.Compose{}.Ls()
 	for _, runItem := range runComposeList {
-		if _, i, ok := function.PluckArrayItemWalk(composeList, func(dbItem *entity.Compose) bool {
+		if task, _, ok := function.PluckArrayItemWalk(composeList, func(dbItem *entity.Compose) bool {
 			return dbItem.Name == runItem.Name
 		}); ok {
-			composeList[i].Setting.Status = runItem.Status
-			composeList[i].Setting.UpdatedAt = runItem.UpdatedAt.Local().Format(time.DateTime)
+			task.Setting.Status = runItem.Status
+			task.Setting.UpdatedAt = runItem.UpdatedAt.Local().Format(time.DateTime)
+			if err := (commonLogic.Plugin{}).CheckTunnel(dockerSdk.Name, task, runItem.ContainerList); err != nil {
+				task.Setting.Status = accessor.ComposeStatusError
+				slog.Warn("check compose tunnel", "env", dockerSdk.Name, "task", task.Name, "error", err)
+			}
 			continue
 		}
 		if keyword != "" && !strings.Contains(runItem.Name, params.Name) {
@@ -525,7 +536,7 @@ func (self Compose) GetList(http *gin.Context) {
 
 	self.JsonResponseWithoutError(http, gin.H{
 		"list":          composeList,
-		"containerList": logic.Compose{}.Ps(),
+		"containerList": logic.Compose{}.Ps(dockerSdk),
 	})
 	return
 }
@@ -596,7 +607,7 @@ func (self Compose) GetDetail(http *gin.Context) {
 		"yaml":          [2]string{},
 		"task":          subTask,
 		"project":       &types.Project{},
-		"containerList": logic.Compose{}.Ps(composeRow.Name),
+		"containerList": logic.Compose{}.Ps(dockerSdk, composeRow.Name),
 		"detail":        composeRow,
 		"error":         "", // 详情页负责编辑和部署，所以这里即使有错也要正常的200 响应由前端来阻断或是增中其它操作
 	}

@@ -14,6 +14,7 @@ import (
 
 type Handler interface {
 	Name() string
+	Check() error
 	Dial(ctx context.Context, address string) (net.Conn, error)
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 	Listen(address string) (net.Listener, error)
@@ -31,10 +32,7 @@ func Get(name string) (Handler, error) {
 		return nil, errors.New("tunnel not found")
 	}
 	s := value.(*session)
-	if !s.ready.Load() {
-		return nil, errors.New("tunnel is starting")
-	}
-	if err := s.Err(); err != nil {
+	if err := s.Check(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -141,6 +139,14 @@ type session struct {
 func (self *session) Name() string          { return self.name }
 func (self *session) Done() <-chan struct{} { return self.ctx.Done() }
 func (self *session) Err() error            { return context.Cause(self.ctx) }
+
+// Check 只检查会话状态，不向转发目标发起连接。
+func (self *session) Check() error {
+	if !self.ready.Load() {
+		return errors.New("tunnel is starting")
+	}
+	return self.Err()
+}
 
 func (self *session) Start(timeout time.Duration) { self.timeout = timeout }
 

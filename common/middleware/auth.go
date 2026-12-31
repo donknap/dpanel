@@ -1,6 +1,7 @@
 package common
 
 import (
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"github.com/donknap/dpanel/app/common/logic"
 	"github.com/donknap/dpanel/app/common/logic/oauth"
 	"github.com/donknap/dpanel/common/function"
+	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/gin-gonic/gin"
@@ -45,7 +47,7 @@ var (
 func (self AuthMiddleware) Process(http *gin.Context) {
 	currentUrlPath := http.Request.URL.Path
 	apiPath := strings.TrimPrefix(currentUrlPath, function.RouterRootApi())
-	if function.InArray(anonymousApiPaths, apiPath) ||
+	if http.FullPath() == function.RouterPluginProxy() || function.InArray(anonymousApiPaths, apiPath) ||
 		(!strings.HasPrefix(currentUrlPath, function.RouterRootApi()) &&
 			!strings.HasPrefix(currentUrlPath, function.RouterRootWs()) &&
 			!strings.HasPrefix(currentUrlPath, function.RouterRootPlugin()+"/")) {
@@ -136,34 +138,49 @@ func (self AuthMiddleware) Process(http *gin.Context) {
 	}
 
 	currentUser, err := new(logic.Setting).GetValueById(userInfo.UserId)
-	if err != nil || currentUser.Value == nil || currentUser.GroupName != logic.SettingGroupUser || currentUser.Value.UserStatus == logic.SettingGroupUserStatusDisable ||
-		userInfo.ID != (logic.User{}).GetTokenId(currentUser) {
+	if err != nil || currentUser.Value == nil || currentUser.GroupName != logic.SettingGroupUser || currentUser.Value.UserStatus == logic.SettingGroupUserStatusDisable {
 		self.JsonResponseWithError(http, ErrLogin, 401)
 		http.AbortWithStatus(401)
 		return
 	}
 
-	// 只有客户端凭据签发的令牌用 sub 绑定面板应用。
-	if userInfo.Subject != "" {
-		app, err := (logic.OAuthApp{}).GetClientById(userInfo.Subject)
-		if err != nil || app.UserId != userInfo.UserId {
+	var app *logic.OAuthApp
+	if userInfo.AppId != "" {
+		app, err = (logic.OAuthApp{}).GetClientById(userInfo.AppId)
+		if err != nil || app.UserId != currentUser.ID {
 			self.JsonResponseWithError(http, ErrLogin, 401)
 			http.AbortWithStatus(401)
 			return
 		}
 	}
-
-	authenticated := userInfo.AutoLogin
-	if !authenticated {
-		if v, ok := storage.Cache.Get(fmt.Sprintf(storage.CacheKeyCommonUserInfo, userInfo.UserId)); ok {
-			_, authenticated = v.(logic.UserInfo)
-		}
-	}
-	if !authenticated {
-		authLog.Debug("auth middleware", "reason", "user session was not found", "userId", userInfo.UserId)
+	tokenId := (logic.User{}).GetTokenId(currentUser, logic.UserTokenOption{App: app})
+	if subtle.ConstantTimeCompare([]byte(userInfo.ID), []byte(tokenId)) != 1 {
 		self.JsonResponseWithError(http, ErrLogin, 401)
 		http.AbortWithStatus(401)
 		return
+	}
+
+	if app != nil {
+		sdk, err := docker.NewClientWithUser(http)
+		if err != nil {
+			self.JsonResponseWithError(http, err, 500)
+			http.AbortWithStatus(500)
+			return
+		}
+		route, ok := strings.CutPrefix(http.FullPath(), function.RouterRootApi())
+		if !ok || !app.Permission[sdk.DockerEnv.Name].AllowApi(route) {
+			self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageUserNoPermission), 403)
+			http.AbortWithStatus(403)
+			return
+		}
+	} else if !userInfo.AutoLogin {
+		v, _ := storage.Cache.Get(fmt.Sprintf(storage.CacheKeyCommonUserInfo, userInfo.UserId))
+		if _, ok := v.(logic.UserInfo); !ok {
+			authLog.Debug("auth middleware", "reason", "user session was not found", "userId", userInfo.UserId)
+			self.JsonResponseWithError(http, ErrLogin, 401)
+			http.AbortWithStatus(401)
+			return
+		}
 	}
 	userInfo.RoleIdentity = currentUser.Name
 

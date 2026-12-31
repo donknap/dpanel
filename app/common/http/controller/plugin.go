@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/donknap/dpanel/app/common/logic"
-	"github.com/donknap/dpanel/app/common/logic/oauth"
 	"github.com/donknap/dpanel/app/common/logic/store"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
@@ -31,6 +30,118 @@ import (
 
 type Plugin struct {
 	controller.Abstract
+}
+
+const pluginProxyCookie = "DPanelPluginProxy"
+
+func (self Plugin) GetCredentialList(http *gin.Context) {
+	user := http.MustGet("userInfo").(logic.UserInfo)
+	app := logic.OAuthApp{UserId: user.UserId}
+	rowList, err := app.CredentialQuery().Order(dao.Setting.ID.Desc()).Find()
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	list := make([]gin.H, 0, len(rowList))
+	for _, row := range rowList {
+		if row.Value == nil || row.Value.OAuthApp == nil {
+			continue
+		}
+		credential := row.Value.OAuthApp
+		list = append(list, gin.H{
+			"id":          credential.Id,
+			"name":        credential.Name,
+			"description": credential.Description,
+			"expireAt":    credential.ExpireAt,
+			"enable":      credential.Enable,
+		})
+	}
+	self.JsonResponseWithoutError(http, gin.H{"list": list})
+}
+
+func (self Plugin) CreateCredential(http *gin.Context) {
+	http.Header("Cache-Control", "no-store")
+	var params struct {
+		logic.OAuthAppCreateOption
+		Enable *bool `json:"enable"`
+	}
+	if !self.Validate(http, &params) {
+		return
+	}
+	user := http.MustGet("userInfo").(logic.UserInfo)
+	client := logic.OAuthApp{UserId: user.UserId}
+	if params.Id == "" {
+		sdk, err := docker.NewClientWithUser(http)
+		if err != nil {
+			self.JsonResponseWithServerError(http, err)
+			return
+		}
+		client.Permission = map[string]*accessor.OAuthAppPermission{
+			sdk.DockerEnv.Name: {Api: []string{
+				"/app/*",
+				"/common/home/usage",
+				"/common/home/get-stat-list",
+				"/common/env/get-list",
+				"/common/registry/get-list",
+				"/common/tag/get-list",
+				"/common/plugin/get-list",
+				"/common/panel/usage",
+			}},
+		}
+	} else if params.Enable != nil {
+		lock := storage.NewMutex(logic.OAuthCredentialLock)
+		lock.Lock()
+		defer lock.Unlock()
+		row, err := client.GetCredential(params.Id)
+		if err != nil {
+			self.JsonResponseWithServerError(http, err)
+			return
+		}
+		app := row.Value.OAuthApp
+		if *params.Enable && app.IsExpire() {
+			self.JsonResponseWithError(http, errors.New("invalid OAuth credential expiration time"), 400)
+			return
+		}
+		if app.Enable != *params.Enable {
+			app.Enable = *params.Enable
+			if err = client.UpdateCredential(row); err != nil {
+				self.JsonResponseWithServerError(http, err)
+				return
+			}
+		}
+		self.JsonSuccessResponse(http)
+		return
+	}
+	app, err := client.IssueSecret(params.OAuthAppCreateOption)
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	self.JsonResponseWithoutError(http, gin.H{"id": app.Id, "secret": app.Secret})
+}
+
+func (self Plugin) DeleteCredential(http *gin.Context) {
+	var params struct {
+		Id string `json:"id" binding:"required"`
+	}
+	if !self.Validate(http, &params) {
+		return
+	}
+	user := http.MustGet("userInfo").(logic.UserInfo)
+	app := logic.OAuthApp{UserId: user.UserId}
+	lock := storage.NewMutex(logic.OAuthCredentialLock)
+	lock.Lock()
+	defer lock.Unlock()
+	result, err := app.CredentialQuery().Where(gen.Cond(datatypes.JSONQuery("value").Equals(params.Id, "oauthApp", "id"))...).Delete()
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	if result.RowsAffected == 0 {
+		self.JsonResponseWithServerError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted))
+		return
+	}
+	self.JsonSuccessResponse(http)
 }
 
 func (self Plugin) Upload(http *gin.Context) {
@@ -62,6 +173,10 @@ func (self Plugin) Upload(http *gin.Context) {
 	name := manifest.Plugin.Name
 	if strings.HasPrefix(name, "dp-") || strings.HasPrefix(name, "dp_") {
 		self.JsonResponseWithServerError(http, function.ErrorMessage(define.ErrorMessagePluginNameInvalid))
+		return
+	}
+	if err = (logic.Plugin{}).CheckPanelVersion(manifest.Plugin.PanelMinVersion); err != nil {
+		self.JsonResponseWithServerError(http, err)
 		return
 	}
 	if _, err = archive.ReadList(file, archive.ReadOption{MaxBytes: 256 << 20}); err != nil {
@@ -150,15 +265,37 @@ func (self Plugin) Prepare(http *gin.Context) {
 	if !self.Validate(http, &params) {
 		return
 	}
-	if !function.IsSafeString(params.PluginName, function.StringRuleName) || !function.IsSafeString(params.EntryName, function.StringRuleName) ||
-		strings.ContainsAny(params.PluginName, "?#%;") || strings.ContainsAny(params.EntryName, "?#%;") {
-		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), nethttp.StatusNotFound)
+	user := http.MustGet("userInfo").(logic.UserInfo)
+	// OAuth 应用只能使用已授权的 API，不能换取面板用户的页面代理权限。
+	if user.AppId != "" {
+		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageUserNoPermission), nethttp.StatusForbidden)
+		return
+	}
+	sdk, err := docker.NewClientWithUser(http)
+	if err != nil {
+		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	ctx, cancel := context.WithCancel(http.Request.Context())
+	defer cancel()
+	stop := context.AfterFunc(sdk.Ctx, cancel)
+	defer stop()
+	token, err := (logic.Plugin{}).PrepareProxy(ctx, sdk, user, params.PluginName, params.EntryName)
+	if err != nil {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)):
+			self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted), nethttp.StatusNotFound)
+		case errors.Is(err, function.ErrorMessage(define.ErrorMessageUserNoPermission)):
+			self.JsonResponseWithError(http, err, nethttp.StatusForbidden)
+		default:
+			self.JsonResponseWithServerError(http, err)
+		}
 		return
 	}
 	entryPath := path.Join(function.RouterRootPlugin(), params.PluginName, params.EntryName) + "/"
 	cookie := &nethttp.Cookie{
-		Name:     oauth.AuthTokenName,
-		Value:    strings.TrimPrefix(http.GetHeader(oauth.AuthTokenName), "Bearer "),
+		Name:     pluginProxyCookie,
+		Value:    token,
 		Path:     (&url.URL{Path: entryPath}).EscapedPath(),
 		HttpOnly: true,
 		Secure:   http.Request.TLS != nil || strings.EqualFold(http.GetHeader("X-Forwarded-Proto"), "https"),
@@ -182,27 +319,25 @@ func (self Plugin) Proxy(http *gin.Context) {
 		http.AbortWithStatus(nethttp.StatusForbidden)
 		return
 	}
+	cookie, err := r.Cookie(pluginProxyCookie)
+	if err != nil || cookie.Value == "" {
+		http.AbortWithStatus(nethttp.StatusUnauthorized)
+		return
+	}
 	sdk, err := docker.NewClientWithUser(http)
 	if err != nil {
 		self.JsonResponseWithServerError(http, err)
+		return
+	}
+	proxy := (logic.Plugin{}).Proxy(sdk, cookie.Value, http.Param("pluginName"), http.Param("entryName"))
+	if proxy == nil {
+		http.AbortWithStatus(nethttp.StatusUnauthorized)
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stop := context.AfterFunc(sdk.Ctx, cancel)
 	defer stop()
-	proxy, err := (logic.Plugin{}).Proxy(ctx, sdk, http.Param("pluginName"), http.Param("entryName"))
-	if err != nil {
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)):
-			http.AbortWithStatus(nethttp.StatusNotFound)
-		case errors.Is(err, function.ErrorMessage(define.ErrorMessageUserNoPermission)):
-			http.AbortWithStatus(nethttp.StatusForbidden)
-		default:
-			self.JsonResponseWithServerError(http, err)
-		}
-		return
-	}
 	proxy.ServeHTTP(http.Writer, r.WithContext(ctx))
 }
 

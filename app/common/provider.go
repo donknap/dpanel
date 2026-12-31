@@ -105,7 +105,10 @@ func (provider *Provider) Register(httpServer *httpserver.Server) {
 		cors.POST("/common/plugin/upload", controller.Plugin{}.Upload)
 		cors.POST("/common/plugin/delete", controller.Plugin{}.Delete)
 		cors.POST("/common/plugin/prepare", controller.Plugin{}.Prepare)
-		engine.Any(function.RouterRootPlugin()+"/:pluginName/:entryName/*path", controller.Plugin{}.Proxy)
+		cors.POST("/common/plugin/get-credential-list", controller.Plugin{}.GetCredentialList)
+		cors.POST("/common/plugin/create-credential", controller.Plugin{}.CreateCredential)
+		cors.POST("/common/plugin/delete-credential", controller.Plugin{}.DeleteCredential)
+		engine.Any(function.RouterPluginProxy(), controller.Plugin{}.Proxy)
 
 		engine.StaticFS("/dpanel/static/store/file", http.FS(logic.StoreLogoFileSystem{}))
 
@@ -191,8 +194,11 @@ func (provider *Provider) Register(httpServer *httpserver.Server) {
 	// TODO: 当前启动恢复依赖 Proxy 主开关，后续再补仅持久化 NO_PROXY 的恢复逻辑。
 	if v := (logic.Setting{}).GetDPanelInfo(); v.Proxy != "" {
 		_ = os.Setenv("HTTP_PROXY", v.Proxy)
+		_ = os.Setenv("http_proxy", v.Proxy)
 		_ = os.Setenv("HTTPS_PROXY", v.Proxy)
+		_ = os.Setenv("https_proxy", v.Proxy)
 		_ = os.Setenv("NO_PROXY", v.NoProxy)
+		_ = os.Setenv("no_proxy", v.NoProxy)
 		slog.Info("dpanel set proxy", "url", v.Proxy)
 	}
 

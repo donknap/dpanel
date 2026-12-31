@@ -21,68 +21,102 @@ import (
 
 type OAuthApp accessor.OAuthApp
 
+const OAuthCredentialLock = "oauth:credential"
+
 type OAuthAppCreateOption struct {
-	UserId           int32
-	RegenerateSecret bool
+	Id          string `json:"id"`
+	Name        string `json:"name" binding:"required_without=Id"`
+	Description string `json:"description"`
+	ExpireAt    *int64 `json:"expireAt"`
 }
 
-func (self OAuthApp) createOAuthApp(name string, option *OAuthAppCreateOption) (*OAuthApp, error) {
-	if option == nil {
-		option = &OAuthAppCreateOption{}
-	}
-	if name == "" || strings.HasPrefix(name, "thirdparty.") || option.UserId < 0 {
-		return nil, errors.New("invalid OAuth client")
-	}
-	var user *entity.Setting
-	var err error
-	if option.UserId == 0 {
-		user, err = (User{}).GetFounderUser()
-	} else {
-		user, err = self.getUser(option.UserId)
-	}
-	if err != nil {
+// 管理入口保留过期应用，允许用户重置密钥并续期。
+func (self OAuthApp) CredentialQuery() dao.ISettingDo {
+	return dao.Setting.Where(dao.Setting.GroupName.Eq(SettingGroupOauth), dao.Setting.Name.NotLike("thirdparty.%")).
+		Where(gen.Cond(datatypes.JSONQuery("value").Equals(self.UserId, "oauthApp", "userId"))...)
+}
+
+func (self OAuthApp) GetCredential(id string) (*entity.Setting, error) {
+	row, err := self.CredentialQuery().Where(gen.Cond(datatypes.JSONQuery("value").Equals(id, "oauthApp", "id"))...).First()
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
+	if row == nil || row.Value == nil || row.Value.OAuthApp == nil {
+		return nil, function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+	}
+	return row, nil
+}
 
-	lock := storage.NewMutex("oauth:app:" + name)
+func (self OAuthApp) UpdateCredential(row *entity.Setting) error {
+	result, err := self.CredentialQuery().Where(dao.Setting.ID.Eq(row.ID)).Select(dao.Setting.Value).Updates(row)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected == 0 {
+		return function.ErrorMessage(define.ErrorMessageCommonDataNotFoundOrDeleted)
+	}
+	return nil
+}
+
+func (self OAuthApp) IssueSecret(option OAuthAppCreateOption) (*OAuthApp, error) {
+	option.Name = strings.TrimSpace(option.Name)
+	if option.Id == "" && (option.Name == "" || strings.HasPrefix(strings.ToLower(option.Name), "thirdparty.")) {
+		return nil, errors.New("invalid OAuth client name")
+	}
+
+	lock := storage.NewMutex(OAuthCredentialLock)
 	lock.Lock()
 	defer lock.Unlock()
 
-	app, err := self.GetByName(name)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		app = &accessor.OAuthApp{Name: name, Id: rand.Text(), UserId: user.ID}
-	} else if err != nil {
-		return nil, err
-	} else if app.Name != name || app.Id == "" || app.UserId != user.ID {
-		return nil, errors.New("invalid OAuth client")
-	} else if !option.RegenerateSecret {
-		if !strings.HasPrefix(app.Secret, function.CryptoPrefix) {
-			return nil, errors.New("invalid OAuth client secret")
+	var row *entity.Setting
+	var err error
+	if option.Id == "" {
+		row, err = dao.Setting.Where(dao.Setting.GroupName.Eq(SettingGroupOauth), dao.Setting.Name.Eq(option.Name)).First()
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
 		}
-		app.Secret, err = function.RSADecode(app.Secret, nil)
+		if row != nil {
+			return nil, function.ErrorMessage(define.ErrorMessageCommonIdAlreadyExists, "name", option.Name)
+		}
+		row = &entity.Setting{
+			GroupName: SettingGroupOauth,
+			Name:      option.Name,
+			Value: &accessor.SettingValueOption{OAuthApp: &accessor.OAuthApp{
+				Name:        option.Name,
+				Description: option.Description,
+				Id:          "ak_" + rand.Text(),
+				UserId:      self.UserId,
+				Enable:      true,
+				Permission:  self.Permission,
+			}},
+		}
+	} else {
+		row, err = self.GetCredential(option.Id)
 		if err != nil {
 			return nil, err
 		}
-		if app.Secret == "" {
-			return nil, errors.New("empty OAuth client secret")
-		}
-		return (*OAuthApp)(app), nil
 	}
-
-	secret := rand.Text()
+	app := row.Value.OAuthApp
+	if option.ExpireAt != nil {
+		app.ExpireAt = *option.ExpireAt
+	}
+	if app.IsExpire() {
+		return nil, errors.New("invalid OAuth credential expiration time")
+	}
+	secret := "sk_" + rand.Text()
 	app.Secret, err = function.RSAEncode(secret)
 	if err != nil {
 		return nil, err
 	}
-	if err = (Setting{}).Save(&entity.Setting{
-		GroupName: SettingGroupOauth,
-		Name:      app.Name,
-		Value:     &accessor.SettingValueOption{OAuthApp: app},
-	}); err != nil {
+	if option.Id == "" {
+		err = dao.Setting.Create(row)
+	} else {
+		err = self.UpdateCredential(row)
+	}
+	if err != nil {
 		return nil, err
 	}
-	app.Secret = secret
-	return (*OAuthApp)(app), nil
+	return &OAuthApp{Id: app.Id, Secret: secret}, nil
 }
 
 func (self *OAuthApp) GetPermission(envName string) *accessor.OAuthAppPermission {
@@ -100,11 +134,11 @@ func (self *OAuthApp) SetPermission(envName string, permission *accessor.OAuthAp
 	if self.Name == "" || strings.HasPrefix(self.Name, "thirdparty.") || envName == "" {
 		return errors.New("invalid OAuth client or environment")
 	}
-	lock := storage.NewMutex("oauth:app:" + self.Name)
+	lock := storage.NewMutex(OAuthCredentialLock)
 	lock.Lock()
 	defer lock.Unlock()
 
-	// 安装时返回的 Secret 是明文；从库中取密文和其他环境的最新授权，不能直接保存 self。
+	// 从库中取密文和其他环境的最新授权，不能直接保存 self。
 	app, err := self.GetByName(self.Name)
 	if errors.Is(err, gorm.ErrRecordNotFound) && permission == nil {
 		return nil
@@ -126,15 +160,11 @@ func (self *OAuthApp) SetPermission(envName string, permission *accessor.OAuthAp
 		}
 		app.Permission[envName] = permission
 	}
-	if len(app.Permission) == 0 {
-		err = (Setting{}).Delete(SettingGroupOauth, self.Name)
-	} else {
-		err = (Setting{}).Save(&entity.Setting{
-			GroupName: SettingGroupOauth,
-			Name:      self.Name,
-			Value:     &accessor.SettingValueOption{OAuthApp: app},
-		})
-	}
+	err = (Setting{}).Save(&entity.Setting{
+		GroupName: SettingGroupOauth,
+		Name:      self.Name,
+		Value:     &accessor.SettingValueOption{OAuthApp: app},
+	})
 	if err != nil {
 		return err
 	}
@@ -153,7 +183,7 @@ func (self OAuthApp) GetByName(name string) (*accessor.OAuthApp, error) {
 	return row.Value.OAuthApp, nil
 }
 
-func (self OAuthApp) GetClientById(id string) (*accessor.OAuthApp, error) {
+func (self OAuthApp) GetClientById(id string) (*OAuthApp, error) {
 	// 第三方签发的凭据只能用于登录，不能用于向面板申请令牌。
 	row, err := dao.Setting.Where(dao.Setting.GroupName.Eq(SettingGroupOauth), dao.Setting.Name.NotLike("thirdparty.%")).
 		Where(gen.Cond(datatypes.JSONQuery("value").Equals(id, "oauthApp", "id"))...).First()
@@ -163,30 +193,38 @@ func (self OAuthApp) GetClientById(id string) (*accessor.OAuthApp, error) {
 	if row == nil || row.Value == nil || row.Value.OAuthApp == nil {
 		return nil, function.ErrorMessage(define.ErrorMessageUserLogin)
 	}
-	return row.Value.OAuthApp, nil
+	app := row.Value.OAuthApp
+	if !app.Enable || app.IsExpire() {
+		return nil, function.ErrorMessage(define.ErrorMessageUserLogin)
+	}
+	return (*OAuthApp)(app), nil
 }
 
-func (self OAuthApp) Verify(id, secret string) (*entity.Setting, error) {
+func (self OAuthApp) Verify(id, secret string) (*entity.Setting, *OAuthApp, error) {
 	if id == "" || secret == "" {
-		return nil, function.ErrorMessage(define.ErrorMessageUserLogin)
+		return nil, nil, function.ErrorMessage(define.ErrorMessageUserLogin)
 	}
 	app, err := self.GetClientById(id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// RSADecode 兼容旧配置的明文，客户端凭据只接受 RSA 密文。
 	if !strings.HasPrefix(app.Secret, function.CryptoPrefix) {
-		return nil, function.ErrorMessage(define.ErrorMessageUserLogin)
+		return nil, nil, function.ErrorMessage(define.ErrorMessageUserLogin)
 	}
 	clientSecret, err := function.RSADecode(app.Secret, nil)
 	if err != nil {
 		slog.Error("decode oauth app secret", "error", err)
-		return nil, function.ErrorMessage(define.ErrorMessageUserLogin)
+		return nil, nil, function.ErrorMessage(define.ErrorMessageUserLogin)
 	}
 	if subtle.ConstantTimeCompare([]byte(clientSecret), []byte(secret)) != 1 {
-		return nil, function.ErrorMessage(define.ErrorMessageUserLogin)
+		return nil, nil, function.ErrorMessage(define.ErrorMessageUserLogin)
 	}
-	return self.getUser(app.UserId)
+	user, err := self.getUser(app.UserId)
+	if err != nil {
+		return nil, nil, err
+	}
+	return user, app, nil
 }
 
 func (self OAuthApp) getUser(userId int32) (*entity.Setting, error) {

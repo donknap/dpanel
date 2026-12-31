@@ -201,7 +201,7 @@ func create(sdk *docker.Client, name, hash string, options []builder.Option) (st
 	function.Wait(sdk.Ctx, id, func(value string) bool {
 		info, err := sdk.Client.ContainerInspect(sdk.Ctx, value)
 		return err == nil && info.State != nil && info.State.Running
-	})
+	}, nil)
 	return name, nil
 }
 
@@ -318,7 +318,7 @@ func destroy(ctx context.Context, sdk *docker.Client, name string) error {
 	function.Wait(ctx, info.ID, func(value string) bool {
 		_, err := sdk.Client.ContainerInspect(ctx, value)
 		return errdefs.IsNotFound(err)
-	})
+	}, nil)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

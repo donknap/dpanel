@@ -60,7 +60,7 @@ func (self AuthorizationServer) Exchange(option ExchangeOption) (string, error) 
 		}
 		return "", err
 	}
-	token, err := (logic.User{}).GetUserOauthToken(founder, false)
+	token, err := (logic.User{}).GetUserOauthToken(founder, logic.UserTokenOption{})
 	if err != nil {
 		return "", err
 	}

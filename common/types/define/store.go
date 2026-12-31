@@ -10,12 +10,9 @@ const (
 )
 
 const (
-	StoreAppCapCredential = "api.credential"
-	StoreAppCapSocket     = "api.sock"
-	StoreEnvAppID         = "DP_PLUGIN_APP_ID"
-	StoreEnvAppSecret     = "DP_PLUGIN_APP_SECRET"
-	PluginEnvDataHost     = "DP_PLUGIN_DATA_HOST"
-	PluginEnvDataVolume   = "DP_PLUGIN_DATA_VOLUME"
+	StoreAppCapSocket   = "api.sock"
+	PluginEnvDataHost   = "DP_PLUGIN_DATA_HOST"
+	PluginEnvDataVolume = "DP_PLUGIN_DATA_VOLUME"
 )
 
 const (

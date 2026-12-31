@@ -1,7 +1,6 @@
 package logic
 
 import (
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -94,30 +93,6 @@ func (app *StoreApp) GetVersion(name string) (*StoreAppVersion, error) {
 	template := store.VersionTemplate{StoreAppVersionItem: version, VersionName: name}
 	template.SetSourceEnvironment(app.Source.Setting.Type, app.Name)
 	return &StoreAppVersion{App: app, VersionTemplate: template}, nil
-}
-
-func (version *StoreAppVersion) checkPanelVersion() error {
-	if version.App.Source.Name != define.StoreSystemPluginName || version.PanelMinVersion == "" {
-		return nil
-	}
-	minimum := "v" + strings.TrimPrefix(version.PanelMinVersion, "v")
-	if !semver.IsValid(minimum) {
-		return function.ErrorMessage(define.ErrorMessageCommonFileParseFailed,
-			"name", "manifest.yaml", "error", "invalid plugin.panelMinVersion: "+version.PanelMinVersion)
-	}
-	panelVersion, _ := (Setting{}).getDPanelVersion()
-	if panelVersion == "beta" {
-		return nil
-	}
-	current := "v" + strings.TrimPrefix(panelVersion, "v")
-	if !semver.IsValid(current) {
-		return fmt.Errorf("invalid DPanel version: %q", panelVersion)
-	}
-	if semver.Compare(current, minimum) < 0 {
-		return function.ErrorMessage(define.ErrorMessagePluginPanelVersionTooLow,
-			"panelVersion", panelVersion, "panelMinVersion", version.PanelMinVersion)
-	}
-	return nil
 }
 
 type StoreLogoFileSystem struct {

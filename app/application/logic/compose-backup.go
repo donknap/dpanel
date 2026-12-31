@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	commonLogic "github.com/donknap/dpanel/app/common/logic"
 	"github.com/donknap/dpanel/common/dao"
 	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
@@ -146,6 +147,9 @@ func (self *ComposeBackup) Restore() error {
 		composeRow.Setting.Dangling = self.fileList[1].FileInfo == nil
 		if err = dao.Compose.Save(composeRow); err != nil {
 			return fmt.Errorf("restore compose backup %q: %w", self.Id, err)
+		}
+		if composeRow.Setting.Store != nil {
+			commonLogic.Plugin{}.RevokeTaskProxy(composeRow.ID)
 		}
 	}
 	storage.Cache.Delete(cacheKey)

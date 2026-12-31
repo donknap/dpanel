@@ -137,6 +137,10 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 	if err != nil {
 		return
 	}
+	if store := composeRow.Setting.Store; !buildOnly && store != nil && len(store.Runtime.Entry) > 0 {
+		// 部署失败也可能已经替换部分容器。
+		defer commonLogic.Plugin{}.RevokeTaskProxy(composeRow.ID)
+	}
 
 	progress := ws.NewProgressPip(fmt.Sprintf(ws.MessageTypeCompose, params.Id))
 	defer progress.Close()
@@ -249,12 +253,11 @@ func (self Compose) ContainerDeploy(http *gin.Context) {
 		}
 	}
 
-	if composeRow.Setting.IsPlugin() {
-		if err := (commonLogic.Plugin{}).JoinTunnel(dockerSdk.Name, composeRow, runCompose.ContainerList); err != nil {
-			slog.Warn("register plugin tunnel", "error", err)
-		}
-	} else if store := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && store != nil &&
-		store.AppVersion != "" && !store.SyncDone {
+	if err := (commonLogic.Plugin{}).JoinTunnel(dockerSdk.Name, composeRow, runCompose.ContainerList); err != nil {
+		slog.Warn("register compose tunnel", "env", dockerSdk.Name, "task", composeRow.Name, "error", err)
+	}
+	if store := composeRow.Setting.Store; composeRow.Setting.Type == accessor.ComposeTypeStore && store != nil &&
+		store.AppVersion != "" && !store.SyncDone && !composeRow.Setting.IsPlugin() {
 		store.SyncDone = true
 		err = dao.Compose.Save(composeRow)
 	}
@@ -295,6 +298,9 @@ func (self Compose) ContainerDestroy(http *gin.Context) {
 		self.JsonResponseWithError(http, function.ErrorMessage(define.ErrorMessageComposeDeleteFileMustDeleteTask), 500)
 		return
 	}
+	if store := composeRow.Setting.Store; store != nil && len(store.Runtime.Entry) > 0 {
+		defer commonLogic.Plugin{}.RevokeTaskProxy(composeRow.ID)
+	}
 	if runCompose != nil && len(runCompose.ContainerList) != 0 {
 		progress := ws.NewProgressPip(fmt.Sprintf(ws.MessageTypeCompose, params.Id))
 		defer progress.Close()
@@ -309,15 +315,6 @@ func (self Compose) ContainerDestroy(http *gin.Context) {
 			ServiceNameList: params.DestroyServiceName,
 			Output:          progress,
 		}); err != nil {
-			self.JsonResponseWithError(http, err, 500)
-			return
-		}
-	}
-
-	// 插件卸载保留 Compose 任务，单独销毁部分服务不撤销整个环境的授权。
-	if composeRow.Setting.IsPlugin() && len(params.DestroyServiceName) == 0 {
-		app := commonLogic.OAuthApp{Name: "plugin." + composeRow.Name}
-		if err = app.SetPermission(dockerSdk.DockerEnv.Name, nil); err != nil {
 			self.JsonResponseWithError(http, err, 500)
 			return
 		}

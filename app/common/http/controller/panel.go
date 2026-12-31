@@ -248,16 +248,22 @@ func (self Panel) Proxy(http *gin.Context) {
 	}
 	if params.Proxy != "" {
 		_ = os.Setenv("HTTP_PROXY", params.Proxy)
+		_ = os.Setenv("http_proxy", params.Proxy)
 		_ = os.Setenv("HTTPS_PROXY", params.Proxy)
+		_ = os.Setenv("https_proxy", params.Proxy)
 	} else {
 		_ = os.Unsetenv("HTTP_PROXY")
+		_ = os.Unsetenv("http_proxy")
 		_ = os.Unsetenv("HTTPS_PROXY")
+		_ = os.Unsetenv("https_proxy")
 	}
 
 	if params.NoProxy != "" {
 		_ = os.Setenv("NO_PROXY", params.NoProxy)
+		_ = os.Setenv("no_proxy", params.NoProxy)
 	} else {
 		_ = os.Unsetenv("NO_PROXY")
+		_ = os.Unsetenv("no_proxy")
 	}
 
 	self.JsonSuccessResponse(http)
@@ -375,7 +381,7 @@ func (self Panel) Update(http *gin.Context) {
 				slog.Warn("panel upgrade log read", "path", logPath, "error", err)
 			}
 			return err != nil
-		})
+		}, nil)
 	}()
 
 	self.JsonSuccessResponse(http)
