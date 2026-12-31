@@ -38,6 +38,7 @@ import (
 	"github.com/donknap/dpanel/common/service/ssh"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
+	sshdriver "github.com/donknap/dpanel/common/service/tunnel/driver/ssh"
 	"github.com/donknap/dpanel/common/service/ws"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/gin-gonic/gin"
@@ -346,6 +347,7 @@ func (self Home) WsSshConsole(http *gin.Context) {
 			ssh.WithServerInfo(dockerEnv.SshServerInfo),
 			ssh.WithConnectContext(http.Request.Context()),
 		}
+		var t tunnel.Handler
 		if dockerEnv.Tunnel != nil {
 			tunnelClient, err := ssh.NewClient(
 				ssh.WithServerInfo(dockerEnv.Tunnel.SSH),
@@ -354,15 +356,17 @@ func (self Home) WsSshConsole(http *gin.Context) {
 			if err != nil {
 				return err
 			}
-			t, err := tunnel.New(tunnel.WithSSH(tunnelClient))
+			t, err = tunnel.New(sshdriver.New(tunnelClient), tunnel.WithDynamicDial())
 			if err != nil {
 				return err
 			}
-			defer t.Close()
 			optionList = append(optionList, ssh.WithDial(t.DialContext))
 		}
 		sshClient, err = ssh.NewClient(optionList...)
 		if err != nil {
+			if t != nil {
+				_ = t.Close()
+			}
 			return err
 		}
 		session, read, write, err = sshClient.NewPtySession(params.Height, params.Width)

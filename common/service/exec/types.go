@@ -1,7 +1,9 @@
 package exec
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 
 	"github.com/creack/pty"
 )
@@ -25,4 +27,15 @@ type Executor interface {
 type Pipe interface {
 	io.ReadWriteCloser
 	CloseWrite() error
+}
+
+type StderrLogger struct {
+	Logger *slog.Logger
+}
+
+func (self StderrLogger) Write(p []byte) (int, error) {
+	if message := bytes.TrimSpace(p); len(message) > 0 {
+		self.Logger.Warn("command stderr", "error", string(message))
+	}
+	return len(p), nil
 }

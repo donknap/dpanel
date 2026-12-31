@@ -2,6 +2,7 @@ package controller
 
 import (
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/donknap/dpanel/common/service/ssh"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
+	sshdriver "github.com/donknap/dpanel/common/service/tunnel/driver/ssh"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/donknap/dpanel/common/types/event"
 	"github.com/gin-gonic/gin"
@@ -231,6 +233,7 @@ func (self Env) Create(http *gin.Context) {
 				ssh.WithServerInfo(params.SshServerInfo),
 				ssh.WithConnectContext(http.Request.Context()),
 			}
+			var t tunnel.Handler
 			if params.Tunnel != nil {
 				tunnelClient, err := ssh.NewClient(
 					ssh.WithServerInfo(params.Tunnel.SSH),
@@ -240,16 +243,18 @@ func (self Env) Create(http *gin.Context) {
 					self.JsonResponseWithError(http, err, 500)
 					return
 				}
-				t, err := tunnel.New(tunnel.WithSSH(tunnelClient))
+				t, err = tunnel.New(sshdriver.New(tunnelClient), tunnel.WithDynamicDial())
 				if err != nil {
 					self.JsonResponseWithError(http, err, 500)
 					return
 				}
-				defer t.Close()
 				optionList = append(optionList, ssh.WithDial(t.DialContext))
 			}
 			sshClient, err := ssh.NewClient(optionList...)
 			if err != nil {
+				if t != nil {
+					_ = t.Close()
+				}
 				self.JsonResponseWithError(http, err, 500)
 				return
 			}
@@ -306,6 +311,9 @@ func (self Env) Create(http *gin.Context) {
 		time.AfterFunc(1*time.Second, func() {
 			if newDockerEnv, err := (logic.Env{}).GetEnvByName(dockerEnv.Name); err == nil {
 				event2.Monitor.Join(newDockerEnv)
+				if err := event2.Monitor.JoinKeepAlive(newDockerEnv.Name, "plugin:init", logic.Plugin{}.InitTunnel); err != nil {
+					slog.Warn("register plugin tunnel initialization", "env", newDockerEnv.Name, "error", err)
+				}
 			}
 		})
 	} else {

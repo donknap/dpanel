@@ -28,10 +28,11 @@ type StoreAppDetail struct {
 }
 
 type StoreAppEntryItem struct {
-	Name  string            `json:"name,omitempty" yaml:"name"`
-	Title map[string]string `json:"title" yaml:"title"`
-	Type  string            `json:"type" yaml:"type"`
-	Url   string            `json:"url" yaml:"entry"`
+	Name    string            `json:"name,omitempty" yaml:"name"`
+	Title   map[string]string `json:"title" yaml:"title"`
+	Type    string            `json:"type" yaml:"type"`
+	Service string            `json:"service,omitempty" yaml:"-"`
+	Url     string            `json:"url" yaml:"entry"`
 }
 
 type StoreAppCap struct {
@@ -39,18 +40,22 @@ type StoreAppCap struct {
 	Service []string `json:"service,omitempty" yaml:"service"`
 }
 
+type StoreAppRuntime struct {
+	Entry []StoreAppEntryItem `json:"entry,omitempty"`
+	Cap   []StoreAppCap       `json:"cap,omitempty"`
+}
+
 type StoreAppVersionItem struct {
-	Prebuild        bool                `json:"prebuild,omitempty"`
-	Name            string              `json:"name"`
-	PanelMinVersion string              `json:"panelMinVersion,omitempty"`
-	ComposeFile     string              `json:"composeFile" yaml:"composeFile"`
-	Entry           []StoreAppEntryItem `json:"entry,omitempty"`
-	Cap             []StoreAppCap       `json:"cap,omitempty"`
-	Environment     []types.EnvItem     `json:"environment,omitempty"`
-	Script          map[string]string   `json:"script,omitempty"`
-	Download        string              `json:"download"`
-	Ref             string              `json:"ref"` // 引用某个版本的数据
-	Default         bool                `json:"default"`
+	StoreAppRuntime `yaml:",inline"`
+	Prebuild        bool              `json:"prebuild,omitempty"`
+	Name            string            `json:"name"`
+	PanelMinVersion string            `json:"panelMinVersion,omitempty"`
+	ComposeFile     string            `json:"composeFile" yaml:"composeFile"`
+	Environment     []types.EnvItem   `json:"environment,omitempty"`
+	Script          map[string]string `json:"script,omitempty"`
+	Download        string            `json:"download"`
+	Ref             string            `json:"ref"` // 引用某个版本的数据
+	Default         bool              `json:"default"`
 }
 
 type StoreSettingOption struct {

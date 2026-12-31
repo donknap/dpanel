@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/donknap/dpanel/common/accessor"
@@ -18,14 +19,14 @@ import (
 	"gorm.io/gorm"
 )
 
-type OAuthApp struct{}
+type OAuthApp accessor.OAuthApp
 
 type OAuthAppCreateOption struct {
 	UserId           int32
 	RegenerateSecret bool
 }
 
-func (self OAuthApp) createOAuthApp(name string, option *OAuthAppCreateOption) (*accessor.OAuthApp, error) {
+func (self OAuthApp) createOAuthApp(name string, option *OAuthAppCreateOption) (*OAuthApp, error) {
 	if option == nil {
 		option = &OAuthAppCreateOption{}
 	}
@@ -65,7 +66,7 @@ func (self OAuthApp) createOAuthApp(name string, option *OAuthAppCreateOption) (
 		if app.Secret == "" {
 			return nil, errors.New("empty OAuth client secret")
 		}
-		return app, nil
+		return (*OAuthApp)(app), nil
 	}
 
 	secret := rand.Text()
@@ -81,7 +82,64 @@ func (self OAuthApp) createOAuthApp(name string, option *OAuthAppCreateOption) (
 		return nil, err
 	}
 	app.Secret = secret
-	return app, nil
+	return (*OAuthApp)(app), nil
+}
+
+func (self *OAuthApp) GetPermission(envName string) *accessor.OAuthAppPermission {
+	permission := self.Permission[envName]
+	if permission == nil {
+		return nil
+	}
+	result := *permission
+	result.Api = slices.Clone(permission.Api)
+	return &result
+}
+
+// SetPermission 仅在传入 nil 时撤销环境授权，空权限仍保留该环境。
+func (self *OAuthApp) SetPermission(envName string, permission *accessor.OAuthAppPermission) error {
+	if self.Name == "" || strings.HasPrefix(self.Name, "thirdparty.") || envName == "" {
+		return errors.New("invalid OAuth client or environment")
+	}
+	lock := storage.NewMutex("oauth:app:" + self.Name)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// 安装时返回的 Secret 是明文；从库中取密文和其他环境的最新授权，不能直接保存 self。
+	app, err := self.GetByName(self.Name)
+	if errors.Is(err, gorm.ErrRecordNotFound) && permission == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if app.Name != self.Name || self.Id != "" && app.Id != self.Id {
+		return errors.New("invalid OAuth client")
+	}
+	if permission == nil {
+		if _, ok := app.Permission[envName]; !ok {
+			return nil
+		}
+		delete(app.Permission, envName)
+	} else {
+		if app.Permission == nil {
+			app.Permission = make(map[string]*accessor.OAuthAppPermission)
+		}
+		app.Permission[envName] = permission
+	}
+	if len(app.Permission) == 0 {
+		err = (Setting{}).Delete(SettingGroupOauth, self.Name)
+	} else {
+		err = (Setting{}).Save(&entity.Setting{
+			GroupName: SettingGroupOauth,
+			Name:      self.Name,
+			Value:     &accessor.SettingValueOption{OAuthApp: app},
+		})
+	}
+	if err != nil {
+		return err
+	}
+	self.Permission = app.Permission
+	return nil
 }
 
 func (self OAuthApp) GetByName(name string) (*accessor.OAuthApp, error) {

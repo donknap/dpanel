@@ -33,14 +33,19 @@ type SettingValueOption struct {
 	Menu                        *Menu                        `json:"menu,omitempty"`
 }
 
+type OAuthAppPermission struct {
+	Api []string `json:"api,omitempty"`
+}
+
 type OAuthApp struct {
-	Name             string `json:"name"`
-	Id               string `json:"id"`
-	Secret           string `json:"secret"`
-	UserId           int32  `json:"userId"`
-	ExternalUserID   string `json:"externalUserId"`
-	ExternalUsername string `json:"externalUsername"`
-	RedirectURI      string `json:"redirectUri"`
+	Name             string                         `json:"name"`
+	Id               string                         `json:"id"`
+	Secret           string                         `json:"secret"`
+	UserId           int32                          `json:"userId"`
+	Permission       map[string]*OAuthAppPermission `json:"permission,omitempty"`
+	ExternalUserID   string                         `json:"externalUserId"`
+	ExternalUsername string                         `json:"externalUsername"`
+	RedirectURI      string                         `json:"redirectUri"`
 }
 
 func (self OAuthApp) Validate() error {

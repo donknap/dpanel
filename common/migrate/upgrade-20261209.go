@@ -101,7 +101,7 @@ func (Upgrade20261209) parseStore(source string, storeList []legacyStoreSource) 
 				}
 			}
 			candidate := accessor.ComposeStoreOption{Type: store.Type, Name: store.Name, Url: store.Url, AppName: app}
-			if match != nil && *match != candidate {
+			if match != nil && match.Name != candidate.Name {
 				return nil
 			}
 			match = &candidate

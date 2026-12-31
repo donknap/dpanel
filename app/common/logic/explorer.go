@@ -26,6 +26,7 @@ import (
 	serviceSsh "github.com/donknap/dpanel/common/service/ssh"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
+	sshdriver "github.com/donknap/dpanel/common/service/tunnel/driver/ssh"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/h2non/filetype"
 )
@@ -100,6 +101,7 @@ func (self Explorer) Afs(ctx context.Context, mountPoint ExplorerMountPoint, doc
 			serviceSsh.WithContext(ctx),
 			serviceSsh.WithSftpClient(),
 		}
+		var t tunnel.Handler
 		if dockerEnv.Tunnel != nil {
 			tunnelClient, err := serviceSsh.NewClient(
 				serviceSsh.WithServerInfo(dockerEnv.Tunnel.SSH),
@@ -108,15 +110,17 @@ func (self Explorer) Afs(ctx context.Context, mountPoint ExplorerMountPoint, doc
 			if err != nil {
 				return nil, err
 			}
-			t, err := tunnel.New(tunnel.WithSSH(tunnelClient))
+			t, err = tunnel.New(sshdriver.New(tunnelClient), tunnel.WithDynamicDial())
 			if err != nil {
 				return nil, err
 			}
-			defer t.Close()
 			options = append(options, serviceSsh.WithDial(t.DialContext))
 		}
 		sshClient, err := serviceSsh.NewClient(options...)
 		if err != nil {
+			if t != nil {
+				_ = t.Close()
+			}
 			return nil, err
 		}
 		fileSystem, err := newExplorerHostFs(ctx,

@@ -25,13 +25,13 @@ var ComposeFileNameSuffix = []string{
 }
 
 type ComposeStoreOption struct {
-	Type       string        `json:"type,omitempty"`
-	Name       string        `json:"name,omitempty"`
-	Url        string        `json:"url,omitempty"`
-	AppName    string        `json:"appName,omitempty"`
-	AppVersion string        `json:"appVersion,omitempty"`
-	Cap        []StoreAppCap `json:"cap,omitempty"`
-	SyncDone   bool          `json:"syncDone,omitempty"` // 普通商店首次部署成功后才停止同步模板。
+	Type       string          `json:"type,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Url        string          `json:"url,omitempty"`
+	AppName    string          `json:"appName,omitempty"`
+	AppVersion string          `json:"appVersion,omitempty"`
+	Runtime    StoreAppRuntime `json:"runtime,omitzero"`
+	SyncDone   bool            `json:"syncDone,omitempty"` // 普通商店首次部署成功后才停止同步模板。
 }
 
 type ComposeSettingOption struct {

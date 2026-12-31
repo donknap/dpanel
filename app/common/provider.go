@@ -204,6 +204,9 @@ func (provider *Provider) Register(httpServer *httpserver.Server) {
 			continue
 		}
 		notice.Monitor.Join(env)
+		if err := notice.Monitor.JoinKeepAlive(env.Name, "plugin:init", logic.Plugin{}.InitTunnel); err != nil {
+			slog.Warn("register plugin tunnel initialization", "env", env.Name, "error", err)
+		}
 	}
 	facade.Event.Publish(event.AppBootstrap, event.AppBootstrapPayload{
 		DockerEnvList: dockerEnvList,

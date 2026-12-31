@@ -22,6 +22,7 @@ import (
 	"github.com/donknap/dpanel/common/service/ssh"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
+	sshdriver "github.com/donknap/dpanel/common/service/tunnel/driver/ssh"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/gin-gonic/gin"
 )
@@ -240,6 +241,7 @@ func WithTCP(address string, option dockerconn.TCPOption) Option {
 		lock := sync.Mutex{}
 		dialContext := func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dialOption := option
+			var t tunnel.Handler
 			if self.DockerEnv != nil && self.DockerEnv.Tunnel != nil {
 				// 串行完成跳板 SSH 认证，避免并发统计触发 MaxStartups 限流。
 				lock.Lock()
@@ -251,14 +253,18 @@ func WithTCP(address string, option dockerconn.TCPOption) Option {
 				if err != nil {
 					return nil, err
 				}
-				t, err := tunnel.New(tunnel.WithSSH(tunnelClient))
+				t, err = tunnel.New(sshdriver.New(tunnelClient), tunnel.WithDynamicDial())
 				if err != nil {
 					return nil, err
 				}
-				defer t.Close()
 				dialOption.Dial = t.DialContext
 			}
-			return dockerconn.NewTCP(ctx, endpoint.Host, dialOption)
+			conn, err := dockerconn.NewTCP(ctx, endpoint.Host, dialOption)
+			// TLS 配置校验可能在调用 Dial 前失败。
+			if err != nil && t != nil {
+				_ = t.Close()
+			}
+			return conn, err
 		}
 		transport := &http.Transport{
 			IdleConnTimeout:     time.Minute,
@@ -307,6 +313,7 @@ func WithSSH(serverInfo *ssh.ServerInfo, timeout time.Duration) Option {
 					ssh.WithConnectContext(ctx),
 					ssh.WithTimeout(timeout),
 				}
+				var t tunnel.Handler
 				if self.DockerEnv != nil && self.DockerEnv.Tunnel != nil {
 					tunnelClient, err := ssh.NewClient(
 						ssh.WithServerInfo(self.DockerEnv.Tunnel.SSH),
@@ -316,21 +323,22 @@ func WithSSH(serverInfo *ssh.ServerInfo, timeout time.Duration) Option {
 						lock.Unlock()
 						return nil, err
 					}
-					t, err := tunnel.New(tunnel.WithSSH(tunnelClient))
+					t, err = tunnel.New(sshdriver.New(tunnelClient), tunnel.WithDynamicDial())
 					if err != nil {
 						lock.Unlock()
 						return nil, err
 					}
-					defer t.Close()
 					opts = append(opts, ssh.WithDial(t.DialContext))
 				}
 				sshClient, err := ssh.NewClient(opts...)
 				lock.Unlock()
 				if err != nil {
+					if t != nil {
+						_ = t.Close()
+					}
 					return nil, err
 				}
 
-				// 直接返回包装好的 Conn，完全由 http.Client 的生命周期来控制底层 SSH Client 的闭合，去掉了之前导致泄漏的监听协程
 				conn, err := dockerconn.NewSSH(sshClient, cmd, "system", "dial-stdio")
 				if err != nil {
 					sshClient.Close()

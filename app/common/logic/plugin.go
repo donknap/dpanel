@@ -5,12 +5,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"path"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,11 +17,16 @@ import (
 	dockerclient "github.com/docker/docker/client"
 	"github.com/donknap/dpanel/common/accessor"
 	"github.com/donknap/dpanel/common/dao"
+	"github.com/donknap/dpanel/common/entity"
 	"github.com/donknap/dpanel/common/function"
+	"github.com/donknap/dpanel/common/service/compose"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/notice"
+	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
+	containerdriver "github.com/donknap/dpanel/common/service/tunnel/driver/container"
 	"github.com/donknap/dpanel/common/types/define"
+	"github.com/we7coreteam/w7-rangine-go/v2/pkg/support/facade"
 	"gorm.io/datatypes"
 	"gorm.io/gen"
 	"gorm.io/gorm"
@@ -30,77 +34,136 @@ import (
 
 type Plugin struct{}
 
-func (self Plugin) JoinPluginSocket() error {
-	taskList, err := dao.Compose.Where(gen.Cond(
-		datatypes.JSONQuery("setting").HasKey("store", "cap"),
+const (
+	pluginTunnelName = "plugin:%s:%s"
+	pluginRunDir     = "/run/dpanel"
+	pluginTunnelLock = "plugin:tunnel:"
+)
+
+// InitTunnel 只在环境首次连通时加载，重连时由监控用新 SDK 恢复已注册的任务。
+func (self Plugin) InitTunnel(ctx context.Context, sdk *docker.Client) error {
+	// 避免初始化的旧快照覆盖同一环境刚部署的配置。
+	lock := storage.NewMutex(pluginTunnelLock + sdk.Name)
+	lock.Lock()
+	defer lock.Unlock()
+	taskList, err := dao.Compose.WithContext(ctx).Where(gen.Cond(
+		datatypes.JSONQuery("setting").Equals(define.StoreSystemPluginName, "store", "name"),
+		datatypes.JSONQuery("setting").Equals(sdk.DockerEnv.GetComposeEnvName(), "dockerEnvName"),
 	)...).Find()
 	if err != nil {
-		return fmt.Errorf("load plugin socket configuration: %w", err)
+		return fmt.Errorf("load plugin tunnel configuration: %w", err)
 	}
-
-	type socketTarget struct {
-		projectName string
-		serviceName string
+	if len(taskList) == 0 {
+		return nil
 	}
-	targetMap := make(map[string]map[socketTarget]bool)
+	listCtx, cancel := context.WithTimeout(ctx, define.DockerConnectServerTimeout)
+	defer cancel()
+	containerList, err := sdk.ComposeContainerList(listCtx, "")
+	if err != nil {
+		return err
+	}
+	projectMap := make(map[string][]container.Summary)
+	for _, item := range containerList {
+		name := item.Labels[define.ComposeLabelProject]
+		projectMap[name] = append(projectMap[name], item)
+	}
 	for _, task := range taskList {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if task.Setting == nil || !task.Setting.IsPlugin() {
 			continue
 		}
-		store := task.Setting.Store
-		if store.Type != define.StoreTypeDPanel || store.Url != define.StoreSystemPluginZipURL || store.AppName != task.Name {
-			continue
+		if err := self.syncTunnel(sdk.Name, task, projectMap[task.Name]); err != nil {
+			slog.Warn("register plugin tunnel", "env", sdk.Name, "plugin", task.Name, "error", err)
 		}
-		for _, item := range store.Cap {
+	}
+	return nil
+}
+
+func (self Plugin) JoinTunnel(envName string, task *entity.Compose, containerList []compose.TaskResultRunContainerResult) error {
+	lock := storage.NewMutex(pluginTunnelLock + envName)
+	lock.Lock()
+	defer lock.Unlock()
+	projectList := make([]container.Summary, 0, len(containerList))
+	for _, item := range containerList {
+		if item.Container.Labels[define.ComposeLabelProject] == task.Name {
+			projectList = append(projectList, item.Container)
+		}
+	}
+	return self.syncTunnel(envName, task, projectList)
+}
+
+func (self Plugin) syncTunnel(envName string, task *entity.Compose, containerList []container.Summary) error {
+	store := task.Setting.Store
+	if store.Type != define.StoreTypeDPanel || store.AppName != task.Name {
+		return nil
+	}
+	serviceMap := make(map[string][]tunnel.Option)
+	for _, entry := range store.Runtime.Entry {
+		if entry.Service != "" {
+			serviceMap[entry.Service] = []tunnel.Option{tunnel.WithDynamicDial()}
+		}
+	}
+	// API 权限只认安装时保存的官方源授权。
+	if store.Url == define.StoreSystemPluginZipURL {
+		host := strings.Trim(facade.GetConfig().GetString("server.http.host"), "[]")
+		switch host {
+		case "", "0.0.0.0":
+			host = "127.0.0.1"
+		case "::":
+			host = "::1"
+		}
+		apiAddress := "tcp://" + net.JoinHostPort(host, facade.GetConfig().GetString("server.http.port"))
+		const socketPath = "unix://" + pluginRunDir + "/api.sock"
+		socketMap := make(map[string]bool)
+		for _, item := range store.Runtime.Cap {
 			if item.Name != define.StoreAppCapSocket {
 				continue
 			}
-			composeEnvName := task.Setting.DockerEnvName
-			if targetMap[composeEnvName] == nil {
-				targetMap[composeEnvName] = make(map[socketTarget]bool)
+			for _, name := range item.Service {
+				socketMap[name] = true
 			}
-			for _, serviceName := range item.Service {
-				targetMap[composeEnvName][socketTarget{projectName: task.Name, serviceName: serviceName}] = true
-			}
+		}
+		for name := range socketMap {
+			serviceMap[name] = append(serviceMap[name], tunnel.WithListen(socketPath), tunnel.WithForward(socketPath, apiAddress))
 		}
 	}
 
-	// 多个 Docker 连接可能共用 Compose 配置，容器 ID 只属于各自的连接。
-	var joinErr error
-	for envName, sdk := range notice.Monitor.Clients() {
-		serviceMap := targetMap[sdk.DockerEnv.GetComposeEnvName()]
-		if len(serviceMap) == 0 {
+	// 停止的容器也要注册，只有原容器被删除时才结束保活。
+	containerMap := make(map[string][]string)
+	for _, item := range containerList {
+		service := item.Labels[define.ComposeLabelService]
+		if _, ok := serviceMap[service]; !ok || strings.EqualFold(item.Labels["com.docker.compose.oneoff"], "true") {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(sdk.Ctx, define.DockerConnectServerTimeout)
-		containerList, err := sdk.ComposeContainerList(ctx, "")
-		cancel()
-		if err != nil {
-			joinErr = errors.Join(joinErr, fmt.Errorf("list plugin containers in %s: %w", envName, err))
+		containerMap[service] = append(containerMap[service], item.ID)
+	}
+	var registerErr error
+	for service, idList := range containerMap {
+		if len(idList) > 1 {
+			registerErr = errors.Join(registerErr, fmt.Errorf("multiple containers for compose service %s/%s/%s", envName, task.Name, service))
 			continue
 		}
-		containerMap := make(map[socketTarget][]string)
-		for _, item := range containerList {
-			target := socketTarget{
-				projectName: item.Labels[define.ComposeLabelProject],
-				serviceName: item.Labels[define.ComposeLabelService],
+		containerID := idList[0]
+		name := fmt.Sprintf(pluginTunnelName, envName, containerID)
+		optionList := append(serviceMap[service], tunnel.WithName(name), tunnel.WithMultiDial())
+		create := func(ctx context.Context, sdk *docker.Client) (notice.Session, error) {
+			target := containerdriver.Target{Client: sdk.Client, ContainerID: containerID, ControlDir: pluginRunDir}
+			d, err := target.NewDriver(ctx)
+			if err != nil {
+				return nil, err
 			}
-			if !serviceMap[target] || item.State != container.StateRunning || strings.EqualFold(item.Labels["com.docker.compose.oneoff"], "true") {
-				continue
-			}
-			containerMap[target] = append(containerMap[target], item.ID)
+			return tunnel.New(d, optionList...)
 		}
-		for target, containerIDList := range containerMap {
-			if len(containerIDList) > 1 {
-				joinErr = errors.Join(joinErr, fmt.Errorf("multiple running containers for compose service %s/%s/%s", envName, target.projectName, target.serviceName))
-				continue
-			}
-			if err := notice.Monitor.JoinSocket(envName, containerIDList[0]); err != nil {
-				joinErr = errors.Join(joinErr, fmt.Errorf("join plugin socket %s/%s/%s: %w", envName, target.projectName, target.serviceName, err))
-			}
+		check := func(ctx context.Context, sdk *docker.Client) (bool, error) {
+			return containerdriver.Target{Client: sdk.Client, ContainerID: containerID}.Exists(ctx)
+		}
+		if err := notice.Monitor.Keep(envName, name, create, notice.KeepOption{Check: check}); err != nil {
+			registerErr = errors.Join(registerErr, err)
 		}
 	}
-	return joinErr
+	return registerErr
 }
 
 func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, entryName string) (http.Handler, error) {
@@ -121,67 +184,29 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 	if store.Type != define.StoreTypeDPanel || store.AppName != pluginName {
 		return nil, gorm.ErrRecordNotFound
 	}
-	shop, err := (Store{}).NewByName(store.Name)
-	if err != nil {
-		return nil, err
-	}
-	app, err := shop.GetApp(store.AppName)
-	if err != nil {
-		return nil, err
-	}
-	if store.Type != app.Source.Setting.Type || store.Url != app.Source.Setting.Url {
-		return nil, gorm.ErrRecordNotFound
-	}
-	version, err := app.GetVersion("")
-	if err != nil {
-		return nil, err
-	}
-	entry, _, ok := function.PluckArrayItemWalk(version.Entry, func(item accessor.StoreAppEntryItem) bool {
+	entry, _, ok := function.PluckArrayItemWalk(store.Runtime.Entry, func(item accessor.StoreAppEntryItem) bool {
 		return item.Name == entryName
 	})
-	if !ok {
+	if !ok || entry.Service == "" {
 		return nil, gorm.ErrRecordNotFound
 	}
-	uri, err := url.Parse(entry.Url)
-	if err != nil || uri.Hostname() == "" {
-		return nil, gorm.ErrRecordNotFound
-	}
-	target := pluginTarget{client: sdk.Client, network: uri.Scheme}
-	switch uri.Scheme {
-	case "tcp":
-		port, err := strconv.ParseUint(uri.Port(), 10, 16)
-		if err != nil || port == 0 {
-			return nil, gorm.ErrRecordNotFound
-		}
-		target.host = fmt.Sprintf("127.0.0.1:%d", port)
-		target.address = target.host
-	case "unix":
-		// socat 会在同一个参数内解析地址分隔符和选项。
-		if !path.IsAbs(uri.Path) || path.Clean(uri.Path) != uri.Path || strings.ContainsAny(uri.Path, ",:!\\\x00") {
-			return nil, gorm.ErrRecordNotFound
-		}
-		target.host = "localhost"
-		target.address = uri.Path
-	default:
-		return nil, gorm.ErrRecordNotFound
-	}
-	serviceName := uri.Hostname()
 	containerList, err := sdk.ComposeContainerList(ctx, task.Name)
 	if err != nil {
 		return nil, err
 	}
+	target := pluginTarget{client: sdk.Client, address: entry.Url}
 	for _, item := range containerList {
-		if item.Labels[define.ComposeLabelService] != serviceName || item.State != container.StateRunning ||
+		if item.Labels[define.ComposeLabelService] != entry.Service || item.State != container.StateRunning ||
 			strings.EqualFold(item.Labels["com.docker.compose.oneoff"], "true") {
 			continue
 		}
-		if target.containerID != "" {
-			return nil, fmt.Errorf("multiple running containers for compose service %q", serviceName)
+		if target.tunnelName != "" {
+			return nil, fmt.Errorf("multiple running containers for compose service %q", entry.Service)
 		}
-		target.containerID = item.ID
+		target.tunnelName = fmt.Sprintf(pluginTunnelName, sdk.Name, item.ID)
 	}
-	if target.containerID == "" {
-		return nil, fmt.Errorf("plugin service %q is not running", serviceName)
+	if target.tunnelName == "" {
+		return nil, fmt.Errorf("plugin service %q is not running", entry.Service)
 	}
 	prefix := path.Join(function.RouterRootPlugin(), pluginName, entryName)
 	return http.StripPrefix(prefix, &httputil.ReverseProxy{
@@ -199,11 +224,9 @@ func (self Plugin) Proxy(ctx context.Context, sdk *docker.Client, pluginName, en
 }
 
 type pluginTarget struct {
-	client      *dockerclient.Client
-	containerID string
-	network     string
-	address     string
-	host        string
+	client     *dockerclient.Client
+	tunnelName string
+	address    string
 }
 
 type pluginTargetKey struct{}
@@ -211,18 +234,22 @@ type pluginTargetKey struct{}
 func (self pluginTarget) rewrite(request *httputil.ProxyRequest) {
 	out := request.Out.WithContext(context.WithValue(request.Out.Context(), pluginTargetKey{}, self))
 	request.Out = out
-	// Transport 按 URL.Host 复用 Exec 连接；插件收到的 Host 仍是实际的容器内地址。
+	// Transport 按 URL.Host 复用隧道连接；插件收到的 Host 仍是实际的容器内地址。
 	out.URL.Scheme = "http"
 	out.URL.User = nil
-	out.URL.Host = fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%p/%s/%s/%s", self.client, self.containerID, self.network, self.address)))
-	out.Host = self.host
+	out.URL.Host = fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%p/%s/%s", self.client, self.tunnelName, self.address)))
+	if host, ok := strings.CutPrefix(self.address, "tcp://"); ok {
+		out.Host = host
+	} else {
+		out.Host = "localhost"
+	}
 	out.Header.Del("Authorization")
 	out.Header.Del("X-DPanel-Authorization")
 	out.Header.Del("AuthorizationFd")
 	out.Header.Del("Cookie")
 	out.Header.Del("Referer")
 	if out.Header.Get("Origin") != "" {
-		out.Header.Set("Origin", "http://"+self.host)
+		out.Header.Set("Origin", "http://"+out.Host)
 	}
 }
 
@@ -235,11 +262,10 @@ var pluginTransport = &http.Transport{
 		if !ok {
 			return nil, errors.New("missing plugin proxy target")
 		}
-		t, err := tunnel.New(tunnel.WithContainer(target.client, target.containerID))
+		t, err := tunnel.Get(target.tunnelName)
 		if err != nil {
 			return nil, err
 		}
-		defer t.Close()
-		return t.DialContext(ctx, target.network, target.address)
+		return t.Dial(ctx, target.address)
 	},
 }

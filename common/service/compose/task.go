@@ -56,6 +56,7 @@ func (self Task) GetDefaultEnv() (envFile string, envFileContent []byte, err err
 type DeployOption struct {
 	Up              *bool    `json:"up,omitempty"`
 	Build           *bool    `json:"build,omitempty"`
+	ForceRecreate   *bool    `json:"forceRecreate,omitempty"`
 	PullPolicy      string   `json:"pullPolicy,omitempty" binding:"omitempty,oneof=always never"`
 	PullImage       bool     `json:"pullImage"`
 	RemoveOrphans   bool     `json:"removeOrphans"`
@@ -86,7 +87,11 @@ func (self Task) Deploy(option DeployOption) (io.ReadCloser, error) {
 	if buildOnly {
 		cmd = []string{"build"}
 	} else {
-		cmd = []string{"up", "-d", "--force-recreate"}
+		cmd = []string{"up", "-d"}
+		// 旧请求未指定重建选项时，沿用强制重建行为。
+		if option.ForceRecreate == nil || *option.ForceRecreate {
+			cmd = append(cmd, "--force-recreate")
+		}
 		if option.EnableBuild() {
 			cmd = append(cmd, "--build")
 		} else {

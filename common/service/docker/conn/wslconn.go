@@ -3,15 +3,18 @@ package conn
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
-	"os/exec"
+	osExec "os/exec"
 	"sync"
 	"time"
+
+	"github.com/donknap/dpanel/common/service/exec"
 )
 
 // NewWSL starts a Docker stdio connection in the selected WSL distribution.
 func NewWSL(distribution, command string) (net.Conn, error) {
-	cmd := exec.Command("wsl.exe", "-d", distribution, "--", command, "system", "dial-stdio")
+	cmd := osExec.Command("wsl.exe", "-d", distribution, "--", command, "system", "dial-stdio")
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open WSL stdin: %w", err)
@@ -21,7 +24,7 @@ func NewWSL(distribution, command string) (net.Conn, error) {
 		_ = stdin.Close()
 		return nil, fmt.Errorf("open WSL stdout: %w", err)
 	}
-	cmd.Stderr = io.Discard
+	cmd.Stderr = exec.StderrLogger{Logger: slog.With("command", "WSL Docker dial-stdio", "distribution", distribution)}
 	if err = cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -31,7 +34,7 @@ func NewWSL(distribution, command string) (net.Conn, error) {
 }
 
 type wslConn struct {
-	cmd    *exec.Cmd
+	cmd    *osExec.Cmd
 	stdin  io.WriteCloser
 	stdout io.ReadCloser
 	close  sync.Once

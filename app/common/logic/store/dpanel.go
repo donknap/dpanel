@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -362,7 +363,8 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 		environment = append(environment, item)
 	}
 	entryNameMap := make(map[string]struct{}, len(manifest.Entry))
-	for index, entry := range manifest.Entry {
+	for index := range manifest.Entry {
+		entry := &manifest.Entry[index]
 		if len(entry.Title) == 0 || strings.TrimSpace(entry.Type) == "" || strings.TrimSpace(entry.Url) == "" {
 			return nil, fmt.Errorf("view[%d]: missing title, type or entry", index)
 		}
@@ -377,6 +379,28 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 			return nil, fmt.Errorf("view[%d]: duplicate name %q", index, entry.Name)
 		}
 		entryNameMap[entry.Name] = struct{}{}
+
+		// 清单借用主机名指定 Compose 服务。只有可代理的入口才写入服务名和容器内拨号地址。
+		uri, err := url.Parse(entry.Url)
+		if err != nil || uri.Hostname() == "" {
+			continue
+		}
+		switch uri.Scheme {
+		case "tcp":
+			port, err := strconv.ParseUint(uri.Port(), 10, 16)
+			if err != nil || port == 0 {
+				continue
+			}
+			entry.Url = fmt.Sprintf("tcp://127.0.0.1:%d", port)
+		case "unix":
+			if !path.IsAbs(uri.Path) || uri.Path == "/" || path.Clean(uri.Path) != uri.Path || strings.ContainsAny(uri.Path, ",:!\\%$[]\x00\r\n") {
+				continue
+			}
+			entry.Url = "unix://" + uri.Path
+		default:
+			continue
+		}
+		entry.Service = uri.Hostname()
 	}
 	title := plugin.Title[plugin.DefaultLang]
 	if title == "" {
@@ -413,12 +437,14 @@ func (self DPanel) readApp(root *os.Root, storeApp dpanelStoreApp) (*accessor.St
 		Logo:         plugin.Logo,
 		Version: map[string]accessor.StoreAppVersionItem{
 			plugin.Version: {
+				StoreAppRuntime: accessor.StoreAppRuntime{
+					Entry: manifest.Entry,
+					Cap:   plugin.Cap,
+				},
 				Name:            plugin.Version,
 				PanelMinVersion: plugin.PanelMinVersion,
-				Cap:             plugin.Cap,
 				Prebuild:        storeApp.Prebuild,
 				Environment:     environment,
-				Entry:           manifest.Entry,
 				ComposeFile:     path.Join(appPath, "docker-compose.yaml"),
 				Default:         true,
 			},

@@ -1,29 +1,25 @@
 package notice
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/url"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/events"
 	"github.com/donknap/dpanel/common/function"
 	"github.com/donknap/dpanel/common/service/docker"
 	"github.com/donknap/dpanel/common/service/docker/types"
-	containerexec "github.com/donknap/dpanel/common/service/exec/container"
 	"github.com/donknap/dpanel/common/service/ssh"
 	"github.com/donknap/dpanel/common/service/storage"
 	"github.com/donknap/dpanel/common/service/tunnel"
+	sshdriver "github.com/donknap/dpanel/common/service/tunnel/driver/ssh"
 	"github.com/donknap/dpanel/common/types/define"
 	"github.com/donknap/dpanel/common/types/event"
 	"github.com/patrickmn/go-cache"
@@ -54,7 +50,7 @@ func NewMonitor() *monitor {
 type client struct {
 	dockerEnv    *types.DockerEnv
 	dockerClient *docker.Client
-	socketMap    map[string]*docker.Client
+	keepAliveMap map[string]*keepAliveTask
 	ctx          context.Context
 	ctxCancel    context.CancelFunc
 	createdAt    time.Time // 创建时间，用于同名环境更新后，把旧的踢掉
@@ -63,8 +59,7 @@ type client struct {
 func (self *client) Close() {
 	self.ctxCancel()
 	self.Clear()
-	// 因为需要重复的使用监控 client，关掉旧的后，还需要再新建一个新的上下文
-	//self.ctx, self.ctxCancel = context.WithCancel(context.Background())
+	clear(self.keepAliveMap)
 }
 
 func (self *client) Clear() {
@@ -101,18 +96,17 @@ func (self *client) checkConnection() (*bool, error) {
 	defer cancel()
 	dialContext := (&net.Dialer{}).DialContext
 	if self.dockerEnv.Tunnel != nil {
-		client, err := ssh.NewClient(
+		tunnelClient, err := ssh.NewClient(
 			ssh.WithServerInfo(self.dockerEnv.Tunnel.SSH),
 			ssh.WithConnectContext(ctx),
 		)
 		if err != nil {
 			return function.Ptr(false), err
 		}
-		t, err := tunnel.New(tunnel.WithSSH(client))
+		t, err := tunnel.New(sshdriver.New(tunnelClient), tunnel.WithDial("tcp://"+address))
 		if err != nil {
 			return function.Ptr(false), err
 		}
-		defer t.Close()
 		dialContext = t.DialContext
 	}
 	conn, err := dialContext(ctx, "tcp", address)
@@ -149,9 +143,9 @@ func (self *monitor) Join(dockerEnv *types.DockerEnv) {
 	defer self.mu.Unlock()
 
 	c := &client{
-		dockerEnv: dockerEnv,
-		socketMap: make(map[string]*docker.Client),
-		createdAt: time.Now(),
+		dockerEnv:    dockerEnv,
+		keepAliveMap: make(map[string]*keepAliveTask),
+		createdAt:    time.Now(),
 	}
 	c.ctx, c.ctxCancel = context.WithCancel(self.ctx)
 	if v, ok := self.clients.Swap(dockerEnv.Name, c); ok {
@@ -186,140 +180,125 @@ func (self *monitor) Clients() map[string]*docker.Client {
 	return clients
 }
 
-// JoinSocket 在当前 Docker 连接的生命周期内为每个容器维护一条通道。
-func (self *monitor) JoinSocket(envName, containerID string) error {
-	const apiSocketPath = "/run/dpanel/api.sock"
+type Session interface {
+	Done() <-chan struct{}
+	Err() error
+	Close() error
+}
+
+type KeepOption struct {
+	// 只有明确返回 false 且没有错误才注销，检查失败时仍保留任务。
+	Check func(ctx context.Context, sdk *docker.Client) (bool, error)
+}
+
+// Keep 每次用当前连接创建会话，连接断开时只关闭会话，保留注册。
+func (self *monitor) Keep(envName, name string, create func(context.Context, *docker.Client) (Session, error), optionList ...KeepOption) error {
+	if create == nil {
+		return errors.New("keep requires a session creator")
+	}
+	var option KeepOption
+	if len(optionList) > 0 {
+		option = optionList[0]
+	}
+	return self.JoinKeepAlive(envName, name, func(ctx context.Context, sdk *docker.Client) error {
+		session, err := create(ctx, sdk)
+		if err == nil {
+			select {
+			case <-ctx.Done():
+				return errors.Join(ctx.Err(), session.Close())
+			case <-session.Done():
+				err = errors.Join(session.Err(), session.Close())
+			}
+			// 会话正常关闭也需要重建，不能让调度器把它当作一次性任务完成。
+			if err == nil {
+				err = errors.New("keep alive session closed")
+			}
+		}
+		if ctx.Err() != nil || option.Check == nil {
+			return err
+		}
+		ok, checkErr := option.Check(ctx, sdk)
+		if checkErr != nil {
+			return errors.Join(err, checkErr)
+		}
+		if !ok {
+			return nil
+		}
+		return err
+	})
+}
+
+// KeepAliveFunc 执行一次任务。正常返回即注销，返回错误则重试，连接取消时保留注册。
+type KeepAliveFunc func(ctx context.Context, sdk *docker.Client) error
+
+type keepAliveTask struct {
+	run    KeepAliveFunc
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// JoinKeepAlive 注册到环境而非某次连接。回调只能借用当次提供的 SDK。
+func (self *monitor) JoinKeepAlive(envName, name string, fn KeepAliveFunc) error {
+	if name == "" || fn == nil {
+		return errors.New("keep alive requires a name and callback")
+	}
 	self.mu.Lock()
 	defer self.mu.Unlock()
-	if containerID == "" {
-		return errors.New("socket requires a container ID")
-	}
 	v, ok := self.clients.Load(envName)
-	if !ok || v.(*client).dockerClient == nil {
-		return errors.New("Docker monitor is not connected")
+	if !ok || v.(*client).ctx.Err() != nil {
+		return fmt.Errorf("Docker environment %q is not monitored", envName)
 	}
 	c := v.(*client)
-	sdk := c.dockerClient
-	if c.socketMap[containerID] == sdk {
-		return nil
+	task := &keepAliveTask{run: fn}
+	if old := c.keepAliveMap[name]; old != nil {
+		if old.cancel != nil {
+			old.cancel()
+		}
+		task.done = old.done
 	}
-	c.socketMap[containerID] = sdk
-	go func() {
-		defer func() {
-			self.mu.Lock()
-			defer self.mu.Unlock()
-			// Docker 重连后，同一容器可能已经由新连接接管。
-			if c.socketMap[containerID] == sdk {
-				delete(c.socketMap, containerID)
-			}
-		}()
+	c.keepAliveMap[name] = task
+	if c.dockerClient != nil {
+		self.startKeepAlive(c, name, task)
+	}
+	return nil
+}
 
-		log := slog.With("name", sdk.Name, "container", containerID)
-		log.Debug("monitor socket start")
+// 持锁切换执行实例，等待旧实例释放资源和执行回调都在锁外进行。
+func (self *monitor) startKeepAlive(c *client, name string, task *keepAliveTask) {
+	sdk := c.dockerClient
+	ctx, cancel := context.WithCancel(sdk.Ctx)
+	previous := task.done
+	done := make(chan struct{})
+	task.cancel, task.done = cancel, done
+	go func() {
+		defer close(done)
+		defer cancel()
+		if previous != nil {
+			<-previous
+		}
 		var delay time.Duration
-		var dirReady bool
-		for sdk.Ctx.Err() == nil {
-			var err error
-			if !dirReady {
-				ctx, cancel := context.WithTimeout(sdk.Ctx, define.DockerConnectServerTimeout)
-				_, err = containerexec.QuickRun(ctx, sdk.Client, containerID, "mkdir", "-p", path.Dir(apiSocketPath))
-				cancel()
-				dirReady = err == nil
+		for ctx.Err() == nil {
+			err := task.run(ctx, sdk)
+			if ctx.Err() != nil {
+				return
 			}
 			if err == nil {
-				err = self.serveSocket(sdk, containerID, apiSocketPath)
-			}
-			if sdk.Ctx.Err() != nil {
+				self.mu.Lock()
+				if c.dockerClient == sdk && c.keepAliveMap[name] == task {
+					delete(c.keepAliveMap, name)
+				}
+				self.mu.Unlock()
 				return
 			}
-			if err == net.ErrClosed {
-				delay = 0
-				continue
-			}
-			if err != nil {
-				log.Warn("monitor socket failed", "error", err)
-			}
-			dirReady = false
-			ctx, cancel := context.WithTimeout(sdk.Ctx, define.DockerConnectServerTimeout)
-			_, err = sdk.Client.ContainerInspect(ctx, containerID)
-			cancel()
-			if errdefs.IsNotFound(err) {
-				return
-			}
-			if err != nil && sdk.Ctx.Err() == nil {
-				log.Warn("monitor socket inspect failed", "error", err)
-			}
+			slog.Warn("keep alive task failed", "env", sdk.Name, "name", name, "error", err)
 			delay = min(max(time.Second, 2*delay), 30*time.Second)
 			select {
-			case <-sdk.Ctx.Done():
+			case <-ctx.Done():
 				return
 			case <-time.After(delay):
 			}
 		}
 	}()
-	return nil
-}
-
-func (self *monitor) serveSocket(sdk *docker.Client, containerID, socketPath string) error {
-	t, err := tunnel.New(tunnel.WithContainer(sdk.Client, containerID))
-	if err != nil {
-		return err
-	}
-	listener, err := t.Listen(sdk.Ctx, "unix", socketPath)
-	_ = t.Close()
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	stop := context.AfterFunc(sdk.Ctx, func() { _ = listener.Close() })
-	defer stop()
-
-	host := strings.Trim(facade.GetConfig().GetString("server.http.host"), "[]")
-	switch host {
-	case "", "0.0.0.0":
-		host = "127.0.0.1"
-	case "::":
-		host = "::1"
-	}
-	address := net.JoinHostPort(host, facade.GetConfig().GetString("server.http.port"))
-	dialer := net.Dialer{Timeout: define.DockerConnectServerTimeout}
-	for {
-		// 单连接隧道在下一次 Accept 返回 Exec 的实际错误或 net.ErrClosed。
-		pluginConn, err := listener.Accept()
-		if err != nil {
-			return err
-		}
-		// Accept 只表示 Exec 管道就绪，等插件发来数据再占用面板连接。
-		reader := bufio.NewReader(pluginConn)
-		if _, err = reader.Peek(1); err != nil {
-			_ = pluginConn.Close()
-			if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, io.EOF) {
-				continue
-			}
-			return err
-		}
-		panelConn, err := dialer.DialContext(sdk.Ctx, "tcp", address)
-		if err != nil {
-			_ = pluginConn.Close()
-			return err
-		}
-		stopPanel := context.AfterFunc(sdk.Ctx, func() { _ = panelConn.Close() })
-		done := make(chan error, 2)
-		forward := func(dst io.Writer, src io.Reader) {
-			_, err := io.Copy(dst, src)
-			done <- err
-		}
-		go forward(panelConn, reader)
-		go forward(pluginConn, panelConn)
-		err = <-done
-		stopPanel()
-		_ = panelConn.Close()
-		_ = pluginConn.Close()
-		<-done
-		if err != nil && !errors.Is(err, io.ErrClosedPipe) {
-			return err
-		}
-	}
 }
 
 func (self *monitor) listen(c *client) {
@@ -404,6 +383,9 @@ func (self *monitor) listen(c *client) {
 			return
 		}
 		c.dockerClient = sdk
+		for name, task := range c.keepAliveMap {
+			self.startKeepAlive(c, name, task)
+		}
 		status.Available = true
 		status.Message = ""
 		storage.Cache.Set(cacheKey, status, cache.NoExpiration)

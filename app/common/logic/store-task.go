@@ -71,7 +71,7 @@ func NewStoreTask(version *StoreAppVersion, option StoreTaskOption) (*StoreTask,
 					Url:        storeRow.Setting.Url,
 					AppName:    name,
 					AppVersion: version.VersionName,
-					Cap:        version.Cap,
+					Runtime:    version.StoreAppRuntime,
 				},
 			},
 		},
@@ -182,7 +182,7 @@ func NewStoreTask(version *StoreAppVersion, option StoreTaskOption) (*StoreTask,
 		}
 	}
 	setting := task.ComposeDetail.Setting
-	if setting.IsPlugin() || len(setting.Store.Cap) > 0 {
+	if setting.IsPlugin() || len(setting.Store.Runtime.Cap) > 0 {
 		setting.Environment = slices.DeleteFunc(setting.Environment, func(item types.EnvItem) bool {
 			name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(item.Name), "export "))
 			switch name {
@@ -265,11 +265,18 @@ func (task *StoreTask) Install(dockerSdk *docker.Client, targetPath string) erro
 			types.NewEnvItemFromKV(define.PluginEnvDataVolume, "dpanel-plugin-"+source.AppName),
 		)
 	}
-	if slices.ContainsFunc(source.Cap, func(item accessor.StoreAppCap) bool { return item.Name == define.StoreAppCapCredential }) {
-		name := "plugin." + dockerSdk.DockerEnv.GetComposeEnvName() + "." + task.ComposeDetail.Name
+	if slices.ContainsFunc(source.Runtime.Cap, func(item accessor.StoreAppCap) bool { return item.Name == define.StoreAppCapCredential }) {
+		name := "plugin." + task.ComposeDetail.Name
 		app, err := (OAuthApp{}).createOAuthApp(name, nil)
 		if err != nil {
 			return err
+		}
+		// 安装和更新共用入口，默认权限不能覆盖该环境已有的授权。
+		envName := dockerSdk.DockerEnv.Name
+		if app.GetPermission(envName) == nil {
+			if err = app.SetPermission(envName, &accessor.OAuthAppPermission{Api: []string{"*"}}); err != nil {
+				return err
+			}
 		}
 		envList = append(envList,
 			types.NewEnvItemFromKV(define.StoreEnvAppID, app.Id),

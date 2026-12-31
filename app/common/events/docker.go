@@ -145,10 +145,6 @@ func (self Docker) Daemon(e event.DockerDaemonPayload) {
 		return
 	}
 
-	if err := (logic.Plugin{}).JoinPluginSocket(); err != nil {
-		slog.Warn("join plugin socket", "error", err)
-	}
-
 	// 默认环境的配置可能会被更改，重新获取最新的配置再填充 DPanel 容器数据
 	dockerEnv, err := logic.Env{}.GetEnvByName(e.DockerEnvName)
 	if err != nil {
